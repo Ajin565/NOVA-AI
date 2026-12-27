@@ -1,0 +1,662 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Security Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Strict single-owner gate: requires verified Google email matching the owner
+    function isNovaOwner() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'ajingd31@gmail.com';
+    }
+
+    function isDocOwner(data) {
+      return data.ownerId is string && data.ownerId == request.auth.uid;
+    }
+
+    function hasValidOwnerField(data) {
+      return data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid;
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isOptionalNumber(data, key) {
+      return !(key in data) || (data[key] is number && data[key] >= 0);
+    }
+
+    function isBoundedStringList(data, key, maxItems) {
+      return !(key in data)
+        || (data[key] is list
+            && data[key].size() <= maxItems
+            && (data[key].size() == 0 || (data[key][0] is string && data[key][0].size() <= 120)));
+    }
+
+    function isBoundedMapList(data, key, maxItems) {
+      return !(key in data)
+        || (data[key] is list
+            && data[key].size() <= maxItems
+            && (data[key].size() == 0 || data[key][0] is map));
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.email, 3, 200)
+        && data.email == 'ajingd31@gmail.com'
+        && isBoundedString(data.displayName, 1, 120)
+        && data.preferredLanguage in ['en', 'ta', 'bilingual']
+        && data.defaultModel in ['gemini-helium', 'gemini-3.5-flash-lite']
+        && (!('defaultThinkingLevel' in data) || data.defaultThinkingLevel in ['minimal', 'low', 'medium', 'high'])
+        && (!('voiceName' in data) || data.voiceName in ['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir'])
+        && isOptionalBool(data, 'memoryInjectionEnabled')
+        && isOptionalBool(data, 'confirmSensitiveActions')
+        && isOptionalBool(data, 'starterSeeded')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.title, 1, 200)
+        && data.model in ['gemini-helium', 'gemini-3.5-flash-lite']
+        && (!('thinkingLevel' in data) || data.thinkingLevel in ['minimal', 'low', 'medium', 'high'])
+        && data.language in ['en', 'ta', 'bilingual']
+        && isOptionalBoundedString(data, 'agentId', 128)
+        && isOptionalBoundedString(data, 'agentName', 120)
+        && data.messageCount is number && data.messageCount >= 0 && data.messageCount <= 10000
+        && isOptionalBoundedString(data, 'lastMessagePreview', 300)
+        && isOptionalBool(data, 'pinned')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return hasValidOwnerField(data)
+        && isValidId(data.conversationId)
+        && data.role in ['user', 'assistant']
+        && isBoundedString(data.content, 1, 32000)
+        && isOptionalBoundedString(data, 'model', 120)
+        && (!('language' in data) || data.language in ['en', 'ta', 'bilingual'])
+        && (!('source' in data) || data.source in ['chat', 'voice', 'skill', 'agent'])
+        && isBoundedStringList(data, 'attachmentNames', 8)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMemory(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.title, 1, 200)
+        && isBoundedString(data.content, 1, 2000)
+        && data.category in ['preference', 'instruction', 'profile', 'project', 'fact']
+        && data.active is bool
+        && data.approvedByOwner is bool
+        && (!('source' in data) || data.source in ['manual', 'chat_suggestion', 'voice'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSkill(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.name, 1, 120)
+        && isBoundedString(data.description, 1, 1000)
+        && isBoundedString(data.category, 1, 120)
+        && data.installed is bool
+        && isOptionalBool(data, 'isCustom')
+        && isBoundedString(data.instructions, 1, 8000)
+        && isBoundedStringList(data, 'permissions', 10)
+        && data.executionCount is number && data.executionCount >= 0
+        && isOptionalBoundedString(data, 'lastRunAt', 120)
+        && isOptionalBoundedString(data, 'lastOutputPreview', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAgent(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.name, 1, 120)
+        && data.role in ['assistant', 'research', 'coding', 'writing', 'document', 'automation', 'custom']
+        && isBoundedString(data.description, 1, 1000)
+        && isBoundedString(data.systemPrompt, 1, 8000)
+        && data.model in ['gemini-helium', 'gemini-3.5-flash-lite']
+        && (!('language' in data) || data.language in ['en', 'ta', 'bilingual'])
+        && isBoundedStringList(data, 'permissions', 10)
+        && data.enabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPromptTemplate(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.title, 1, 200)
+        && isBoundedString(data.category, 1, 120)
+        && isBoundedString(data.template, 1, 8000)
+        && isOptionalBoundedString(data, 'description', 1000)
+        && data.favorite is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkflow(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.name, 1, 200)
+        && isOptionalBoundedString(data, 'description', 1000)
+        && data.triggerType in ['manual', 'schedule', 'webhook', 'event']
+        && isOptionalBoundedString(data, 'scheduleLabel', 120)
+        && data.enabled is bool
+        && data.steps is list && data.steps.size() >= 1 && data.steps.size() <= 20
+        && data.steps[0] is map
+        && data.runCount is number && data.runCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkflowExecution(data) {
+      return hasValidOwnerField(data)
+        && isValidId(data.workflowId)
+        && isBoundedString(data.workflowName, 1, 200)
+        && data.status in ['completed', 'failed']
+        && isOptionalBoundedString(data, 'inputText', 4000)
+        && isBoundedString(data.finalOutput, 0, 16000)
+        && data.stepCount is number && data.stepCount >= 0 && data.stepCount <= 20
+        && isOptionalNumber(data, 'durationMs')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidIntegration(data) {
+      return hasValidOwnerField(data)
+        && data.provider in ['gmail', 'google_calendar', 'google_drive', 'telegram', 'webhook', 'custom_api']
+        && isBoundedString(data.label, 1, 120)
+        && data.status in ['not_configured', 'connected', 'error', 'paused']
+        && isOptionalBoundedString(data, 'endpointUrl', 1000)
+        && isBoundedStringList(data, 'scopes', 10)
+        && isOptionalBoundedString(data, 'notes', 1000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMcpServer(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.name, 1, 120)
+        && isBoundedString(data.url, 1, 1000)
+        && data.transport in ['sse', 'streamable_http']
+        && data.status in ['unchecked', 'reachable', 'unreachable']
+        && data.requireApproval is bool
+        && isBoundedStringList(data, 'permissions', 10)
+        && isBoundedMapList(data, 'discoveredTools', 20)
+        && isOptionalBoundedString(data, 'lastCheckedAt', 120)
+        && isOptionalBoundedString(data, 'lastError', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentRecord(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.title, 1, 200)
+        && data.kind in ['note', 'pdf', 'text', 'markdown', 'json']
+        && isBoundedString(data.content, 0, 50000)
+        && isBoundedString(data.summary, 0, 4000)
+        && isOptionalNumber(data, 'fileSizeBytes')
+        && isOptionalBoundedString(data, 'mimeType', 120)
+        && isOptionalBoundedString(data, 'storagePath', 500)
+        && isBoundedStringList(data, 'tags', 10)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.title, 1, 200)
+        && isOptionalBoundedString(data, 'notes', 2000)
+        && data.priority in ['low', 'medium', 'high']
+        && data.status in ['todo', 'in_progress', 'done']
+        && isOptionalBoundedString(data, 'dueDate', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReminder(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.title, 1, 200)
+        && isBoundedString(data.remindAt, 1, 60)
+        && (!('repeat' in data) || data.repeat in ['none', 'daily', 'weekly'])
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.title, 1, 200)
+        && isBoundedString(data.body, 1, 1000)
+        && data.kind in ['info', 'reminder', 'workflow', 'security']
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.action, 1, 120)
+        && isBoundedString(data.module, 1, 80)
+        && isBoundedString(data.detail, 1, 500)
+        && data.severity in ['info', 'warning', 'sensitive']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidComputerSession(data) {
+      return hasValidOwnerField(data)
+        && isBoundedString(data.goal, 1, 1000)
+        && data.platform in ['web', 'desktop_bridge', 'android_companion']
+        && data.language in ['en', 'ta', 'bilingual']
+        && data.status in ['idle', 'observing', 'planning', 'awaiting_confirmation', 'executing', 'verifying', 'paused', 'completed', 'stopped', 'blocked']
+        && data.progress is number && data.progress >= 0 && data.progress <= 100
+        && isOptionalBoundedString(data, 'activeApp', 160)
+        && isOptionalBoundedString(data, 'summary', 2000)
+        && data.stepCount is number && data.stepCount >= 0 && data.stepCount <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidComputerAction(data) {
+      return hasValidOwnerField(data)
+        && isValidId(data.sessionId)
+        && data.sequence is number && data.sequence >= 0 && data.sequence <= 500
+        && data.actionType in ['mouse_move', 'click', 'double_click', 'type', 'shortcut', 'scroll', 'select', 'copy', 'paste', 'open_app', 'switch_window', 'navigate_url', 'wait', 'ask_user', 'complete']
+        && isBoundedString(data.targetLabel, 1, 240)
+        && data.status in ['planned', 'awaiting_approval', 'approved', 'executed', 'verified', 'rejected', 'blocked_safety', 'failed', 'guided']
+        && isOptionalBoundedString(data, 'valuePreview', 500)
+        && isOptionalBoundedString(data, 'reasoning', 1000)
+        && data.requiresConfirmation is bool
+        && data.verified is bool
+        && isOptionalBoundedString(data, 'verificationNote', 500)
+        && isOptionalBoundedString(data, 'safetyFlag', 500)
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /users/{userId} {
+      allow get: if isNovaOwner() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+      allow create: if isNovaOwner()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().keys().hasAll(['ownerId', 'email', 'displayName', 'preferredLanguage', 'defaultModel', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'email', 'displayName', 'preferredLanguage', 'defaultModel', 'defaultThinkingLevel', 'voiceName', 'memoryInjectionEnabled', 'confirmSensitiveActions', 'starterSeeded', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLanguage', 'defaultModel', 'defaultThinkingLevel', 'voiceName', 'memoryInjectionEnabled', 'confirmSensitiveActions', 'starterSeeded', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /conversations/{conversationId} {
+      allow get: if isNovaOwner() && isValidId(conversationId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(conversationId)
+        && isValidConversation(incoming())
+        && incoming().keys().hasAll(['ownerId', 'title', 'model', 'language', 'messageCount', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'model', 'thinkingLevel', 'language', 'agentId', 'agentName', 'messageCount', 'lastMessagePreview', 'pinned', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(conversationId)
+        && isDocOwner(existing())
+        && isValidConversation(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'model', 'thinkingLevel', 'language', 'agentId', 'agentName', 'messageCount', 'lastMessagePreview', 'pinned', 'updatedAt']);
+      allow delete: if isNovaOwner() && isValidId(conversationId) && isDocOwner(existing());
+    }
+
+    match /messages/{messageId} {
+      allow get: if isNovaOwner() && isValidId(messageId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(messageId)
+        && isValidMessage(incoming())
+        && incoming().keys().hasAll(['ownerId', 'conversationId', 'role', 'content', 'createdAt'])
+        && incoming().keys().hasOnly(['ownerId', 'conversationId', 'role', 'content', 'model', 'language', 'source', 'attachmentNames', 'createdAt'])
+        && incoming().createdAt == request.time
+        && get(/databases/$(database)/documents/conversations/$(incoming().conversationId)).data.ownerId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isNovaOwner() && isValidId(messageId) && isDocOwner(existing());
+    }
+
+    match /memories/{memoryId} {
+      allow get: if isNovaOwner() && isValidId(memoryId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(memoryId)
+        && isValidMemory(incoming())
+        && incoming().keys().hasAll(['ownerId', 'title', 'content', 'category', 'active', 'approvedByOwner', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'content', 'category', 'active', 'approvedByOwner', 'source', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(memoryId)
+        && isDocOwner(existing())
+        && isValidMemory(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'active', 'approvedByOwner', 'updatedAt']);
+      allow delete: if isNovaOwner() && isValidId(memoryId) && isDocOwner(existing());
+    }
+
+    match /skills/{skillId} {
+      allow get: if isNovaOwner() && isValidId(skillId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(skillId)
+        && isValidSkill(incoming())
+        && incoming().keys().hasAll(['ownerId', 'name', 'description', 'category', 'installed', 'instructions', 'executionCount', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'description', 'category', 'installed', 'isCustom', 'instructions', 'permissions', 'executionCount', 'lastRunAt', 'lastOutputPreview', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(skillId)
+        && isDocOwner(existing())
+        && isValidSkill(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'installed', 'instructions', 'permissions', 'executionCount', 'lastRunAt', 'lastOutputPreview', 'updatedAt']);
+      allow delete: if isNovaOwner() && isValidId(skillId) && isDocOwner(existing());
+    }
+
+    match /agents/{agentId} {
+      allow get: if isNovaOwner() && isValidId(agentId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(agentId)
+        && isValidAgent(incoming())
+        && incoming().keys().hasAll(['ownerId', 'name', 'role', 'description', 'systemPrompt', 'model', 'enabled', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'role', 'description', 'systemPrompt', 'model', 'language', 'permissions', 'enabled', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(agentId)
+        && isDocOwner(existing())
+        && isValidAgent(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'description', 'systemPrompt', 'model', 'language', 'permissions', 'enabled', 'updatedAt']);
+      allow delete: if isNovaOwner() && isValidId(agentId) && isDocOwner(existing());
+    }
+
+    match /prompts/{promptId} {
+      allow get: if isNovaOwner() && isValidId(promptId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(promptId)
+        && isValidPromptTemplate(incoming())
+        && incoming().keys().hasAll(['ownerId', 'title', 'category', 'template', 'favorite', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'category', 'template', 'description', 'favorite', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(promptId)
+        && isDocOwner(existing())
+        && isValidPromptTemplate(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'template', 'description', 'favorite', 'updatedAt']);
+      allow delete: if isNovaOwner() && isValidId(promptId) && isDocOwner(existing());
+    }
+
+    match /workflows/{workflowId} {
+      allow get: if isNovaOwner() && isValidId(workflowId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(workflowId)
+        && isValidWorkflow(incoming())
+        && incoming().keys().hasAll(['ownerId', 'name', 'triggerType', 'enabled', 'steps', 'runCount', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'description', 'triggerType', 'scheduleLabel', 'enabled', 'steps', 'runCount', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(workflowId)
+        && isDocOwner(existing())
+        && isValidWorkflow(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'triggerType', 'scheduleLabel', 'enabled', 'steps', 'runCount', 'updatedAt']);
+      allow delete: if isNovaOwner() && isValidId(workflowId) && isDocOwner(existing());
+    }
+
+    match /workflowExecutions/{executionId} {
+      allow get: if isNovaOwner() && isValidId(executionId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(executionId)
+        && isValidWorkflowExecution(incoming())
+        && incoming().keys().hasAll(['ownerId', 'workflowId', 'workflowName', 'status', 'finalOutput', 'stepCount', 'createdAt'])
+        && incoming().keys().hasOnly(['ownerId', 'workflowId', 'workflowName', 'status', 'inputText', 'finalOutput', 'stepCount', 'durationMs', 'createdAt'])
+        && incoming().createdAt == request.time
+        && get(/databases/$(database)/documents/workflows/$(incoming().workflowId)).data.ownerId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isNovaOwner() && isValidId(executionId) && isDocOwner(existing());
+    }
+
+    match /integrations/{integrationId} {
+      allow get: if isNovaOwner() && isValidId(integrationId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(integrationId)
+        && isValidIntegration(incoming())
+        && incoming().keys().hasAll(['ownerId', 'provider', 'label', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'provider', 'label', 'status', 'endpointUrl', 'scopes', 'notes', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(integrationId)
+        && isDocOwner(existing())
+        && isValidIntegration(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'status', 'endpointUrl', 'scopes', 'notes', 'updatedAt']);
+      allow delete: if isNovaOwner() && isValidId(integrationId) && isDocOwner(existing());
+    }
+
+    match /mcpServers/{serverId} {
+      allow get: if isNovaOwner() && isValidId(serverId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(serverId)
+        && isValidMcpServer(incoming())
+        && incoming().keys().hasAll(['ownerId', 'name', 'url', 'transport', 'status', 'requireApproval', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'name', 'url', 'transport', 'status', 'requireApproval', 'permissions', 'discoveredTools', 'lastCheckedAt', 'lastError', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(serverId)
+        && isDocOwner(existing())
+        && isValidMcpServer(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'url', 'transport', 'status', 'requireApproval', 'permissions', 'discoveredTools', 'lastCheckedAt', 'lastError', 'updatedAt']);
+      allow delete: if isNovaOwner() && isValidId(serverId) && isDocOwner(existing());
+    }
+
+    match /documents/{documentId} {
+      allow get: if isNovaOwner() && isValidId(documentId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(documentId)
+        && isValidDocumentRecord(incoming())
+        && incoming().keys().hasAll(['ownerId', 'title', 'kind', 'content', 'summary', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'kind', 'content', 'summary', 'fileSizeBytes', 'mimeType', 'storagePath', 'tags', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(documentId)
+        && isDocOwner(existing())
+        && isValidDocumentRecord(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'summary', 'tags', 'updatedAt']);
+      allow delete: if isNovaOwner() && isValidId(documentId) && isDocOwner(existing());
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isNovaOwner() && isValidId(taskId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(taskId)
+        && isValidTask(incoming())
+        && incoming().keys().hasAll(['ownerId', 'title', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'notes', 'priority', 'status', 'dueDate', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(taskId)
+        && isDocOwner(existing())
+        && isValidTask(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'priority', 'status', 'dueDate', 'updatedAt']);
+      allow delete: if isNovaOwner() && isValidId(taskId) && isDocOwner(existing());
+    }
+
+    match /reminders/{reminderId} {
+      allow get: if isNovaOwner() && isValidId(reminderId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(reminderId)
+        && isValidReminder(incoming())
+        && incoming().keys().hasAll(['ownerId', 'title', 'remindAt', 'completed', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'remindAt', 'repeat', 'completed', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(reminderId)
+        && isDocOwner(existing())
+        && isValidReminder(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'remindAt', 'repeat', 'completed', 'updatedAt']);
+      allow delete: if isNovaOwner() && isValidId(reminderId) && isDocOwner(existing());
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isNovaOwner() && isValidId(notificationId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(notificationId)
+        && isValidNotification(incoming())
+        && incoming().keys().hasAll(['ownerId', 'title', 'body', 'kind', 'read', 'createdAt'])
+        && incoming().keys().hasOnly(['ownerId', 'title', 'body', 'kind', 'read', 'createdAt'])
+        && incoming().createdAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(notificationId)
+        && isDocOwner(existing())
+        && isValidNotification(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isNovaOwner() && isValidId(notificationId) && isDocOwner(existing());
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isNovaOwner() && isValidId(logId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().keys().hasAll(['ownerId', 'action', 'module', 'detail', 'severity', 'createdAt'])
+        && incoming().keys().hasOnly(['ownerId', 'action', 'module', 'detail', 'severity', 'createdAt'])
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /computerSessions/{sessionId} {
+      allow get: if isNovaOwner() && isValidId(sessionId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(sessionId)
+        && isValidComputerSession(incoming())
+        && incoming().keys().hasAll(['ownerId', 'goal', 'platform', 'language', 'status', 'progress', 'stepCount', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'goal', 'platform', 'language', 'status', 'progress', 'activeApp', 'summary', 'stepCount', 'createdAt', 'updatedAt'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isNovaOwner()
+        && isValidId(sessionId)
+        && isDocOwner(existing())
+        && isValidComputerSession(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'activeApp', 'summary', 'stepCount', 'updatedAt']);
+      allow delete: if isNovaOwner() && isValidId(sessionId) && isDocOwner(existing());
+    }
+
+    match /computerActions/{actionId} {
+      allow get: if isNovaOwner() && isValidId(actionId) && isDocOwner(existing());
+      allow list: if isNovaOwner() && isDocOwner(existing());
+      allow create: if isNovaOwner()
+        && isValidId(actionId)
+        && isValidComputerAction(incoming())
+        && incoming().keys().hasAll(['ownerId', 'sessionId', 'sequence', 'actionType', 'targetLabel', 'status', 'requiresConfirmation', 'verified', 'createdAt'])
+        && incoming().keys().hasOnly(['ownerId', 'sessionId', 'sequence', 'actionType', 'targetLabel', 'status', 'valuePreview', 'reasoning', 'requiresConfirmation', 'verified', 'verificationNote', 'safetyFlag', 'createdAt'])
+        && incoming().createdAt == request.time
+        && get(/databases/$(database)/documents/computerSessions/$(incoming().sessionId)).data.ownerId == request.auth.uid;
+      allow update: if isNovaOwner()
+        && isValidId(actionId)
+        && isDocOwner(existing())
+        && isValidComputerAction(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().sessionId == existing().sessionId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'verified', 'verificationNote', 'safetyFlag']);
+      allow delete: if isNovaOwner() && isValidId(actionId) && isDocOwner(existing());
+    }
+  }
+}

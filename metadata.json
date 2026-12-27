@@ -1,0 +1,6 @@
+{
+  "name": "NOVA AI",
+  "description": "Private Personal AI Operating System with bilingual Tamil and English Gemini chat, animated voice assistant, personal memory, skills, agents, knowledge base, automation workflows, developer workspace, and owner-only Firebase security.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

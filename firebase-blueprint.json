@@ -1,0 +1,350 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private owner profile and preferences for NOVA AI.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "preferredLanguage": { "type": "string", "enum": ["en", "ta", "bilingual"] },
+        "defaultModel": { "type": "string", "enum": ["gemini-helium", "gemini-3.5-flash-lite"] },
+        "defaultThinkingLevel": { "type": "string", "enum": ["minimal", "low", "medium", "high"] },
+        "voiceName": { "type": "string", "enum": ["Kore", "Zephyr", "Puck", "Charon", "Fenrir"] },
+        "memoryInjectionEnabled": { "type": "boolean" },
+        "confirmSensitiveActions": { "type": "boolean" },
+        "starterSeeded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "email", "displayName", "preferredLanguage", "defaultModel", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Chat thread metadata owned by the NOVA AI owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "model": { "type": "string", "enum": ["gemini-helium", "gemini-3.5-flash-lite"] },
+        "thinkingLevel": { "type": "string", "enum": ["minimal", "low", "medium", "high"] },
+        "language": { "type": "string", "enum": ["en", "ta", "bilingual"] },
+        "agentId": { "type": "string", "maxLength": 128 },
+        "agentName": { "type": "string", "maxLength": 120 },
+        "messageCount": { "type": "number" },
+        "lastMessagePreview": { "type": "string", "maxLength": 300 },
+        "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "model", "language", "messageCount", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Individual conversation message.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "maxLength": 32000 },
+        "model": { "type": "string", "maxLength": 120 },
+        "language": { "type": "string", "enum": ["en", "ta", "bilingual"] },
+        "source": { "type": "string", "enum": ["chat", "voice", "skill", "agent"] },
+        "attachmentNames": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "conversationId", "role", "content", "createdAt"]
+    },
+    "Memory": {
+      "title": "Memory",
+      "description": "Owner-approved personal memory, instruction, or preference.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "content": { "type": "string", "maxLength": 2000 },
+        "category": { "type": "string", "enum": ["preference", "instruction", "profile", "project", "fact"] },
+        "active": { "type": "boolean" },
+        "approvedByOwner": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["manual", "chat_suggestion", "voice"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "content", "category", "active", "approvedByOwner", "createdAt", "updatedAt"]
+    },
+    "Skill": {
+      "title": "Skill",
+      "description": "Installable AI skill or custom prompt-tool workflow.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "maxLength": 120 },
+        "installed": { "type": "boolean" },
+        "isCustom": { "type": "boolean" },
+        "instructions": { "type": "string", "maxLength": 8000 },
+        "permissions": { "type": "array" },
+        "executionCount": { "type": "number" },
+        "lastRunAt": { "type": "string", "maxLength": 120 },
+        "lastOutputPreview": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "description", "category", "installed", "instructions", "executionCount", "createdAt", "updatedAt"]
+    },
+    "Agent": {
+      "title": "Agent",
+      "description": "Specialized AI agent persona with custom system instruction.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["assistant", "research", "coding", "writing", "document", "automation", "custom"] },
+        "description": { "type": "string", "maxLength": 1000 },
+        "systemPrompt": { "type": "string", "maxLength": 8000 },
+        "model": { "type": "string", "enum": ["gemini-helium", "gemini-3.5-flash-lite"] },
+        "language": { "type": "string", "enum": ["en", "ta", "bilingual"] },
+        "permissions": { "type": "array" },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "role", "description", "systemPrompt", "model", "enabled", "createdAt", "updatedAt"]
+    },
+    "PromptTemplate": {
+      "title": "PromptTemplate",
+      "description": "Reusable prompt template saved in Prompt Studio.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 120 },
+        "template": { "type": "string", "maxLength": 8000 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "favorite": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "category", "template", "favorite", "createdAt", "updatedAt"]
+    },
+    "Workflow": {
+      "title": "Workflow",
+      "description": "Multi-step AI automation workflow.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "triggerType": { "type": "string", "enum": ["manual", "schedule", "webhook", "event"] },
+        "scheduleLabel": { "type": "string", "maxLength": 120 },
+        "enabled": { "type": "boolean" },
+        "steps": { "type": "array" },
+        "runCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "triggerType", "enabled", "steps", "runCount", "createdAt", "updatedAt"]
+    },
+    "WorkflowExecution": {
+      "title": "WorkflowExecution",
+      "description": "Immutable log of a workflow execution run.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workflowId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "workflowName": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["completed", "failed"] },
+        "inputText": { "type": "string", "maxLength": 4000 },
+        "finalOutput": { "type": "string", "maxLength": 16000 },
+        "stepCount": { "type": "number" },
+        "durationMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "workflowId", "workflowName", "status", "finalOutput", "stepCount", "createdAt"]
+    },
+    "Integration": {
+      "title": "Integration",
+      "description": "External service integration configuration state (no plaintext secrets).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provider": { "type": "string", "enum": ["gmail", "google_calendar", "google_drive", "telegram", "webhook", "custom_api"] },
+        "label": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["not_configured", "connected", "error", "paused"] },
+        "endpointUrl": { "type": "string", "maxLength": 1000 },
+        "scopes": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "provider", "label", "status", "createdAt", "updatedAt"]
+    },
+    "McpServer": {
+      "title": "McpServer",
+      "description": "Registered MCP server connection and permission policy.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "url": { "type": "string", "maxLength": 1000 },
+        "transport": { "type": "string", "enum": ["sse", "streamable_http"] },
+        "status": { "type": "string", "enum": ["unchecked", "reachable", "unreachable"] },
+        "requireApproval": { "type": "boolean" },
+        "permissions": { "type": "array" },
+        "discoveredTools": { "type": "array" },
+        "lastCheckedAt": { "type": "string", "maxLength": 120 },
+        "lastError": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "url", "transport", "status", "requireApproval", "createdAt", "updatedAt"]
+    },
+    "DocumentRecord": {
+      "title": "DocumentRecord",
+      "description": "Knowledge Base document metadata, extracted text excerpt, and AI summary.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "kind": { "type": "string", "enum": ["note", "pdf", "text", "markdown", "json"] },
+        "content": { "type": "string", "maxLength": 50000 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "fileSizeBytes": { "type": "number" },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "storagePath": { "type": "string", "maxLength": 500 },
+        "tags": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "kind", "content", "summary", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Owner task item for daily agenda and execution tracking.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "status": { "type": "string", "enum": ["todo", "in_progress", "done"] },
+        "dueDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Scheduled owner reminder.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "remindAt": { "type": "string", "maxLength": 60 },
+        "repeat": { "type": "string", "enum": ["none", "daily", "weekly"] },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "remindAt", "completed", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "System and task notification for the owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 1000 },
+        "kind": { "type": "string", "enum": ["info", "reminder", "workflow", "security"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "body", "kind", "read", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable owner audit event log.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "maxLength": 120 },
+        "module": { "type": "string", "maxLength": 80 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "severity": { "type": "string", "enum": ["info", "warning", "sensitive"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "action", "module", "detail", "severity", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner profile and preferences."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "AI Chat conversations owned by the single owner."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Messages linked to owner conversations."
+    },
+    "/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/Memory" },
+      "description": "Owner-approved personal memories and instructions."
+    },
+    "/skills/{skillId}": {
+      "schema": { "$ref": "#/entities/Skill" },
+      "description": "Installable and custom AI skills."
+    },
+    "/agents/{agentId}": {
+      "schema": { "$ref": "#/entities/Agent" },
+      "description": "Configured AI agent personas."
+    },
+    "/prompts/{promptId}": {
+      "schema": { "$ref": "#/entities/PromptTemplate" },
+      "description": "Reusable prompt templates in Prompt Studio."
+    },
+    "/workflows/{workflowId}": {
+      "schema": { "$ref": "#/entities/Workflow" },
+      "description": "Automation workflow definitions."
+    },
+    "/workflowExecutions/{executionId}": {
+      "schema": { "$ref": "#/entities/WorkflowExecution" },
+      "description": "Immutable workflow run history."
+    },
+    "/integrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/Integration" },
+      "description": "External integration connection state (no plaintext API keys)."
+    },
+    "/mcpServers/{serverId}": {
+      "schema": { "$ref": "#/entities/McpServer" },
+      "description": "MCP server registry and permission configuration."
+    },
+    "/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/DocumentRecord" },
+      "description": "Knowledge Base notes, extracted text, and AI summaries."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Owner tasks and daily agenda items."
+    },
+    "/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/Reminder" },
+      "description": "Owner scheduled reminders."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Owner notifications."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable owner security and action audit log."
+    }
+  }
+}

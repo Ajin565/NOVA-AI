@@ -1,0 +1,16 @@
+# Core runtime dependencies for NOVA AI Windows Companion
+websockets>=12.0,<16.0
+pystray>=0.19.5
+Pillow>=10.3.0
+pyautogui>=0.9.54
+pyperclip>=1.8.2
+
+# Windows-native APIs (installed automatically on Windows 10/11)
+pywin32>=306; sys_platform == "win32"
+
+# Packaging tool
+pyinstaller>=6.6.0
+
+# Optional: QR screenshot image decoding (uncomment if you want file-based QR scanning)
+# pyzbar>=0.1.9
+# opencv-python>=4.9.0

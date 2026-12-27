@@ -1,0 +1,212 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Outfit", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --nova-bg: #07070c;
+  --nova-surface: #0e0e16;
+  --nova-surface-elevated: #141420;
+  --nova-border: rgba(255, 255, 255, 0.08);
+  --nova-border-strong: rgba(255, 255, 255, 0.14);
+  --nova-text: #f4f4f8;
+  --nova-text-muted: #9898b0;
+  --nova-purple: #8b5cf6;
+  --nova-blue: #3b82f6;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background-color: var(--nova-bg);
+  color: var(--nova-text);
+  font-family: var(--font-sans);
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Refined dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(139, 92, 246, 0.45);
+}
+
+/* Markdown prose inside NOVA AI chat */
+.nova-prose {
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  color: #e9e9f2;
+  overflow-wrap: anywhere;
+}
+
+.nova-prose p {
+  margin-top: 0;
+  margin-bottom: 0.75rem;
+}
+
+.nova-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.nova-prose ul,
+.nova-prose ol {
+  margin: 0.5rem 0 0.75rem 1.25rem;
+}
+
+.nova-prose ul {
+  list-style-type: disc;
+}
+
+.nova-prose ol {
+  list-style-type: decimal;
+}
+
+.nova-prose li {
+  margin-bottom: 0.25rem;
+}
+
+.nova-prose h1,
+.nova-prose h2,
+.nova-prose h3,
+.nova-prose h4 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  color: #ffffff;
+  margin-top: 1rem;
+  margin-bottom: 0.4rem;
+}
+
+.nova-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  background: rgba(139, 92, 246, 0.14);
+  color: #d8b4fe;
+  padding: 0.1rem 0.35rem;
+  border-radius: 0.25rem;
+}
+
+.nova-prose pre {
+  background: #090910;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0.625rem;
+  padding: 0.875rem 1rem;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+}
+
+.nova-prose pre code {
+  background: transparent;
+  color: #e5e7eb;
+  padding: 0;
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+
+.nova-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.875rem;
+}
+
+.nova-prose th,
+.nova-prose td {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+
+.nova-prose th {
+  background: rgba(255, 255, 255, 0.04);
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.nova-prose blockquote {
+  border: 1px solid rgba(139, 92, 246, 0.25);
+  background: rgba(139, 92, 246, 0.06);
+  border-radius: 0.5rem;
+  padding: 0.65rem 0.9rem;
+  margin: 0.75rem 0;
+  color: #d6d6e6;
+}
+
+.nova-prose a {
+  color: #60a5fa;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes nova-orb-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes nova-orb-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.82;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes nova-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.nova-fade-in {
+  animation: nova-fade-in 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
