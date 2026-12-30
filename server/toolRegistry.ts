@@ -301,7 +301,7 @@ export const AGENT_FUNCTION_DECLARATIONS: ToolDeclaration[] = [
     type: 'function',
     name: 'windows_system_control',
     description:
-      'Execute a real Windows 10/11 desktop action on the user’s paired Windows Desktop Companion via the secure authenticated WebSocket relay (falls back to honest disconnected notice if offline): discover_apps, open_app (Chrome, Notepad, Word, WhatsApp, Settings/Bluetooth), close_app, switch_window, window_action (minimize/maximize/restore), open_and_type (open app like Notepad, wait, focus editor, type Tamil/English text, and verify entered), mouse_action, keyboard_action (safe shortcuts), type_text (Unicode Tamil safe), browser_navigate (open URL in real Windows browser), browser_maps (open Google Maps, search place, optionally switch to satellite view), browser_youtube_play (open YouTube, search song, open top video & play), write_in_app (generate & type Tamil/English content in Notepad/Word), get_screen_state (active window & UI Automation tree), or compose_email (never sends without explicit confirmation). Never claim an action succeeded unless the Windows Companion verified it.',
+      'Execute a real autonomous Windows 10/11 computer-use action on the user’s paired Windows Desktop Companion via the secure authenticated WebSocket relay (falls back to honest disconnected notice if offline). Actions: discover_apps, list_open_windows, open_app (verifies window opened), close_app (confirmed on PC), switch_window, window_action (minimize/maximize/restore/focus), get_screen_state (active window, UI Automation accessibility tree, optional screenshot if permitted), ui_click_element (click real Windows button/menu/input via UI Automation name & controlType instead of blind coordinates), mouse_action, keyboard_action (allowlisted shortcuts), type_text (Unicode Tamil/English safe), open_and_type (open app, wait, focus editor, type & verify), write_in_app, browser_navigate, browser_click (Playwright DOM selector/text), browser_fill (Playwright fill input & optional Enter), browser_read_page (read real DOM title, URL, text & interactive elements), browser_maps (open Google Maps, search place, optional satellite toggle), browser_maps_directions (calculate real route distance & duration), browser_youtube_play (search YouTube; pass authorized=true only when owner explicitly asked to play), manage_files (confined strictly to Desktop/Documents/Downloads; delete ALWAYS requires explicit confirmation), system_action (volume_up/volume_down/volume_mute/open_settings_page/lock_screen; lock_screen requires confirmation), compose_email (never sends without explicit confirmation). Never execute arbitrary shell commands and never claim success unless verified.',
     parameters: {
       type: 'object',
       properties: {
@@ -309,6 +309,7 @@ export const AGENT_FUNCTION_DECLARATIONS: ToolDeclaration[] = [
           type: 'string',
           enum: [
             'discover_apps',
+            'list_open_windows',
             'open_app',
             'close_app',
             'switch_window',
@@ -317,22 +318,44 @@ export const AGENT_FUNCTION_DECLARATIONS: ToolDeclaration[] = [
             'keyboard_action',
             'type_text',
             'open_and_type',
+            'ui_click_element',
             'browser_navigate',
+            'browser_click',
+            'browser_fill',
+            'browser_read_page',
             'browser_maps',
+            'browser_maps_directions',
             'browser_youtube_play',
             'get_screen_state',
             'write_in_app',
+            'manage_files',
+            'system_action',
+            'get_system_status',
             'compose_email',
           ],
         },
         appName: { type: 'string', description: 'Windows app or window name (e.g. Notepad, Chrome, Word, Settings Bluetooth).' },
-        text: { type: 'string', description: 'Exact text to type (Tamil or English Unicode).' },
+        text: { type: 'string', description: 'Exact text to type or fill (Tamil or English Unicode).' },
         prompt: { type: 'string', description: 'Writing prompt to generate & type in Tamil or English.' },
         language: { type: 'string', description: 'Optional explicit language (ta or en).' },
         url: { type: 'string', description: 'Public HTTPS URL for browser_navigate.' },
-        query: { type: 'string', description: 'Search query for Google Maps (e.g. "Chennai Airport") or YouTube song (e.g. "Fa Fa song").' },
+        query: { type: 'string', description: 'Search query for Google Maps (e.g. "Chennai Airport") or YouTube song.' },
+        origin: { type: 'string', description: 'Origin place for browser_maps_directions.' },
+        destination: { type: 'string', description: 'Destination place for browser_maps_directions.' },
         satellite: { type: 'boolean', description: 'For browser_maps: switch Google Maps to satellite view.' },
-        windowAction: { type: 'string', enum: ['minimize', 'maximize', 'restore'] },
+        authorized: { type: 'boolean', description: 'True when owner explicitly authorized playback (e.g. Play song on YouTube).' },
+        elementName: { type: 'string', description: 'Visible name/label of Windows UI element for ui_click_element.' },
+        controlType: { type: 'string', description: 'Optional UI Automation control type (Button, Edit, MenuItem, TabItem, ListItem, CheckBox, Hyperlink).' },
+        selector: { type: 'string', description: 'CSS selector or visible text label for Playwright browser_click / browser_fill.' },
+        includeUiTree: { type: 'boolean', description: 'For get_screen_state: include UI Automation accessibility element tree.' },
+        includeScreenshot: { type: 'boolean', description: 'For get_screen_state: request screenshot only if Screen Capture permission is enabled.' },
+        fileOperation: { type: 'string', enum: ['list', 'create_folder', 'read_text', 'write_text', 'move', 'copy', 'delete'] },
+        filePath: { type: 'string', description: 'Relative or authorized path inside Desktop, Documents, or Downloads.' },
+        destinationPath: { type: 'string', description: 'Destination path inside authorized directories for move/copy.' },
+        content: { type: 'string', description: 'Text content for write_text or write_in_app.' },
+        systemAction: { type: 'string', enum: ['volume_up', 'volume_down', 'volume_mute', 'lock_screen', 'open_settings_page', 'list_open_windows'] },
+        settingsPage: { type: 'string', description: 'Allowlisted ms-settings page (e.g. bluetooth, wifi, display, sound, battery, privacy).' },
+        windowAction: { type: 'string', enum: ['minimize', 'maximize', 'restore', 'focus'] },
         mouseAction: { type: 'string', enum: ['move', 'click', 'double_click', 'right_click', 'scroll'] },
         x: { type: 'number' },
         y: { type: 'number' },
@@ -854,6 +877,7 @@ export async function executeRegisteredTool(
         const schema = z.object({
           action: z.enum([
             'discover_apps',
+            'list_open_windows',
             'open_app',
             'close_app',
             'switch_window',
@@ -862,11 +886,19 @@ export async function executeRegisteredTool(
             'keyboard_action',
             'type_text',
             'open_and_type',
+            'ui_click_element',
             'browser_navigate',
+            'browser_click',
+            'browser_fill',
+            'browser_read_page',
             'browser_maps',
+            'browser_maps_directions',
             'browser_youtube_play',
             'get_screen_state',
             'write_in_app',
+            'manage_files',
+            'system_action',
+            'get_system_status',
             'compose_email',
           ]),
           appName: z.string().max(180).optional(),
@@ -875,8 +907,24 @@ export async function executeRegisteredTool(
           language: z.string().max(32).optional(),
           url: z.string().max(1000).optional(),
           query: z.string().max(500).optional(),
+          origin: z.string().max(300).optional(),
+          destination: z.string().max(300).optional(),
           satellite: z.boolean().optional(),
-          windowAction: z.enum(['minimize', 'maximize', 'restore']).optional(),
+          authorized: z.boolean().optional(),
+          elementName: z.string().max(240).optional(),
+          controlType: z.string().max(80).optional(),
+          selector: z.string().max(300).optional(),
+          includeUiTree: z.boolean().optional(),
+          includeScreenshot: z.boolean().optional(),
+          fileOperation: z.enum(['list', 'create_folder', 'read_text', 'write_text', 'move', 'copy', 'delete']).optional(),
+          filePath: z.string().max(500).optional(),
+          destinationPath: z.string().max(500).optional(),
+          content: z.string().max(20000).optional(),
+          systemAction: z
+            .enum(['volume_up', 'volume_down', 'volume_mute', 'lock_screen', 'open_settings_page', 'list_open_windows'])
+            .optional(),
+          settingsPage: z.string().max(80).optional(),
+          windowAction: z.enum(['minimize', 'maximize', 'restore', 'focus']).optional(),
           mouseAction: z.enum(['move', 'click', 'double_click', 'right_click', 'scroll']).optional(),
           x: z.number().optional(),
           y: z.number().optional(),
@@ -889,12 +937,46 @@ export async function executeRegisteredTool(
         });
         const parsed = schema.parse(rawArgs);
         const { action, ...params } = parsed;
-        const description = `${action}${parsed.appName ? ` → ${parsed.appName}` : ''}${parsed.query ? ` "${parsed.query}"` : ''}${parsed.hotkey ? ` (${parsed.hotkey})` : ''}${parsed.recipient ? ` → ${parsed.recipient}` : ''}`;
+        const description = `${action}${parsed.appName ? ` → ${parsed.appName}` : ''}${parsed.elementName ? ` "${parsed.elementName}"` : ''}${parsed.selector ? ` "${parsed.selector}"` : ''}${parsed.query ? ` "${parsed.query}"` : ''}${parsed.origin && parsed.destination ? ` ${parsed.origin} → ${parsed.destination}` : ''}${parsed.fileOperation ? ` (${parsed.fileOperation}${parsed.filePath ? `: ${parsed.filePath}` : ''})` : ''}${parsed.systemAction ? ` (${parsed.systemAction})` : ''}${parsed.hotkey ? ` (${parsed.hotkey})` : ''}${parsed.recipient ? ` → ${parsed.recipient}` : ''}`;
+
+        // Require explicit owner approval before destructive / high-impact actions
+        if (!options.bypassConfirmation) {
+          if (action === 'manage_files' && parsed.fileOperation === 'delete') {
+            return {
+              ok: false,
+              status: 'Needs user confirmation',
+              summary: `Deleting "${parsed.filePath || 'file'}" on your Windows PC requires your explicit approval.`,
+              data: { confirmationRequired: true, reason: `Confirm deleting "${parsed.filePath || 'file'}" on your Windows PC.`, riskLevel: 'high', toolName, args: rawArgs },
+              verified: false,
+            };
+          }
+          if (action === 'system_action' && parsed.systemAction === 'lock_screen') {
+            return {
+              ok: false,
+              status: 'Needs user confirmation',
+              summary: 'Locking your Windows PC screen requires your explicit confirmation.',
+              data: { confirmationRequired: true, reason: 'Confirm locking your Windows PC screen now?', riskLevel: 'medium', toolName, args: rawArgs },
+              verified: false,
+            };
+          }
+        }
+
+        const longActions = new Set([
+          'browser_maps',
+          'browser_maps_directions',
+          'browser_youtube_play',
+          'browser_click',
+          'browser_fill',
+          'browser_read_page',
+          'open_and_type',
+          'ui_click_element',
+          'get_screen_state',
+        ]);
 
         if (isCompanionConnected(ctx.ownerUid)) {
           const relayResp = await dispatchCommandToCompanion(ctx.ownerUid, action, params, {
             targetApp: parsed.appName,
-            timeoutMs: action === 'browser_maps' || action === 'browser_youtube_play' || action === 'open_and_type' ? 35_000 : 25_000,
+            timeoutMs: longActions.has(action) ? 40_000 : 25_000,
           });
           const rawResult = (relayResp.result && typeof relayResp.result === 'object' ? relayResp.result : {}) as {
             pendingEmail?: {

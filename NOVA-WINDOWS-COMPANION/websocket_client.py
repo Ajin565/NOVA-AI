@@ -1,13 +1,13 @@
 """Authenticated outbound WebSocket client for the existing NOVA AI backend relay.
 
-Exact WebSocket protocol (server.ts /api/companion/ws):
-  1. Connect to wss://<relay>/api/companion/ws
-  2. Immediately send {"type": "auth", "accessToken": "<15-min token>"}
-  3. Receive {"type": "auth_ok", "deviceId", "ownerEmail", "permissions", "serverTime"}
-     (status becomes "Connected" ONLY after verified auth_ok!)
-  4. Respond to {"type": "ping"} with {"type": "pong", "permissions": {...}}
-  5. Execute {"type": "command", "command": {...}} via SystemController and reply {"type": "command_result", ...}
-  6. Handle {"type": "emergency_stop"}, {"type": "permissions_update"}, {"type": "disconnected"}
+Pairing flow:
+  1. When unpaired, generates a local pairing code on this PC, registers it via
+     POST /api/companion/pair/request, exposes it to the tray menu, and polls
+     POST /api/companion/pair/claim until the user enters that code in NOVA AI
+     and clicks "Connect PC".
+  2. Once approved, connects to wss://<relay>/api/companion/ws.
+  3. Immediately sends {"type": "auth", "accessToken": "<15-min token>"}.
+  4. Marks status "Connected" ONLY after receiving verified {"type": "auth_ok"}.
 """
 
 from __future__ import annotations
@@ -23,11 +23,11 @@ from pairing_client import PairingClient
 from system_control import SystemController
 
 StatusCallback = Callable[[str, str | None], None]
-PendingPairingCallback = Callable[[dict[str, Any]], None]
+PairingCodeCallback = Callable[[str | None, str | None], None]
 
 
 class CompanionWebSocketClient:
-    """Maintains pairing auto-detection, token refresh, authenticated WS connection, and auto-reconnect."""
+    """Manages local pairing code lifecycle, approval polling, token refresh, authenticated WS, and auto-reconnect."""
 
     def __init__(
         self,
@@ -35,17 +35,16 @@ class CompanionWebSocketClient:
         pairing_client: PairingClient,
         system_controller: SystemController,
         on_status: StatusCallback | None = None,
-        on_pending_pairing: PendingPairingCallback | None = None,
+        on_pairing_code: PairingCodeCallback | None = None,
     ) -> None:
         self.config = config
         self.pairing = pairing_client
         self.system = system_controller
         self.on_status = on_status
-        self.on_pending_pairing = on_pending_pairing
+        self.on_pairing_code = on_pairing_code
 
         self.status: str = "Disconnected"
         self.last_error: str | None = None
-        self.pending_pairing: dict[str, Any] | None = None
 
         self._stop_event = threading.Event()
         self._pause_event = threading.Event()  # Manual Disconnect (keeps pairing creds)
@@ -67,8 +66,15 @@ class CompanionWebSocketClient:
             except Exception:
                 pass
 
+    def _notify_pairing_code(self, code: str | None, expires_at: str | None) -> None:
+        if self.on_pairing_code:
+            try:
+                self.on_pairing_code(code, expires_at)
+            except Exception:
+                pass
+
     def start(self) -> None:
-        """Start (or resume) background pairing auto-detection and WebSocket connection loop."""
+        """Start (or resume) pairing code registration/polling and WebSocket connection loop."""
         self._pause_event.clear()
         self._stop_event.clear()
         self.system.clear_emergency_stop()
@@ -76,6 +82,18 @@ class CompanionWebSocketClient:
             return
         self._thread = threading.Thread(target=self._thread_main, name="nova-companion-ws", daemon=True)
         self._thread.start()
+
+    def generate_new_pairing_code(self) -> tuple[bool, str]:
+        """Generate a fresh pairing code locally and register it with the backend."""
+        ok, info = self.pairing.ensure_pairing_code(force_new=True)
+        if ok:
+            self._notify_pairing_code(info, self.pairing.pairing_expires_at)
+            self._set_status("Waiting for pairing", f"Enter {info} in NOVA AI and click Connect PC.")
+            self.start()
+        else:
+            self._notify_pairing_code(None, None)
+            self._set_status("Execution failed", info)
+        return ok, info
 
     def disconnect(self) -> None:
         """Disconnect live WebSocket while preserving pairing credentials for easy Reconnect."""
@@ -86,14 +104,13 @@ class CompanionWebSocketClient:
         self._set_status("Disconnected", None)
 
     def unpair_and_disconnect(self) -> None:
-        """Clear saved device credentials, close WebSocket, and return to Waiting for Pairing."""
+        """Clear saved device credentials, close WebSocket, and prepare to issue a fresh pairing code."""
         self.pairing.clear_auth()
-        self.pairing.reset_session_prompts()
-        self.pending_pairing = None
+        self._notify_pairing_code(None, None)
         self._connected_flag.clear()
         self.system.trigger_emergency_stop()
         self._close_active_ws()
-        self._set_status("Disconnected", "Device unpaired. Click Connect Windows in NOVA AI to pair again.")
+        self._set_status("Disconnected", "Device unpaired. Copy the new pairing code into NOVA AI.")
 
     def reconnect(self) -> None:
         """Force immediate clean reconnection."""
@@ -111,23 +128,6 @@ class CompanionWebSocketClient:
         self._connected_flag.clear()
         self.system.trigger_emergency_stop()
         self._close_active_ws()
-
-    def approve_pairing_and_connect(self, pending: dict[str, Any]) -> tuple[bool, str]:
-        """Approve a detected pairing request and immediately connect via authenticated WebSocket."""
-        ok, info = self.pairing.confirm_pairing(pending)
-        if not ok:
-            self._set_status("Authentication required", info)
-            return False, info
-        self.pending_pairing = None
-        self._set_status("Connecting", None)
-        self.start()
-        return True, info
-
-    def check_pairing_now(self) -> dict[str, Any] | None:
-        """Immediately query backend for pending pairing request."""
-        pending = self.pairing.fetch_pending_pairing()
-        self.pending_pairing = pending
-        return pending
 
     def _close_active_ws(self) -> None:
         loop = self._loop
@@ -164,22 +164,35 @@ class CompanionWebSocketClient:
                 await asyncio.sleep(0.5)
                 continue
 
-            # Step 1: If unpaired, automatically detect pending web-initiated pairing requests
+            # Step 1: If unpaired, generate a local pairing code and register it with the backend
             if not self.pairing.is_paired:
                 self._connected_flag.clear()
-                self._set_status("Waiting for pairing", None)
-                pending = await asyncio.to_thread(self.pairing.fetch_pending_pairing)
-                self.pending_pairing = pending
-                if pending:
-                    sid = str(pending.get("sessionId") or "")
-                    if self.pairing.should_notify_session(sid):
-                        self.pairing.mark_session_notified(sid)
-                        if self.on_pending_pairing:
-                            try:
-                                self.on_pending_pairing(pending)
-                            except Exception:
-                                pass
-                await asyncio.sleep(self.config.poll_interval_sec)
+                if not self.pairing.has_active_pairing_code():
+                    ok_code, info = await asyncio.to_thread(self.pairing.ensure_pairing_code, False)
+                    if not ok_code:
+                        self._notify_pairing_code(None, None)
+                        self._set_status("Disconnected", info)
+                        await asyncio.sleep(min(backoff, 10.0))
+                        backoff = min(backoff * 1.5, 10.0)
+                        continue
+                    backoff = self.config.reconnect_min_sec
+                    self._notify_pairing_code(info, self.pairing.pairing_expires_at)
+                    self._set_status("Waiting for pairing", f"Enter {info} in NOVA AI and click Connect PC.")
+
+                state, detail = await asyncio.to_thread(self.pairing.poll_pairing_approval)
+                if state == "approved":
+                    self._notify_pairing_code(None, None)
+                    self._set_status("Connecting", None)
+                    backoff = self.config.reconnect_min_sec
+                    continue
+                if state in ("expired", "unauthorized"):
+                    self._notify_pairing_code(None, None)
+                    self._set_status("Waiting for pairing", detail or "Pairing code expired. Issuing a new code...")
+                    await asyncio.sleep(1.0)
+                    continue
+                if state == "error":
+                    self._set_status("Waiting for pairing", detail)
+                await asyncio.sleep(max(2.5, self.config.poll_interval_sec))
                 continue
 
             # Step 2: Obtain valid short-lived access token
@@ -200,11 +213,10 @@ class CompanionWebSocketClient:
                 async with websockets.connect(
                     ws_url,
                     open_timeout=12,
-                    ping_interval=None,  # Application-level ping/pong managed by relay
+                    ping_interval=None,
                     max_size=2 * 1024 * 1024,
                 ) as ws:
                     self._ws = ws
-                    # First frame MUST be {"type": "auth", "accessToken": "..."} within 8s
                     await ws.send(json.dumps({"type": "auth", "accessToken": token_or_err}))
 
                     auth_raw = await asyncio.wait_for(ws.recv(), timeout=8.0)
@@ -212,14 +224,12 @@ class CompanionWebSocketClient:
                     if auth_msg.get("type") != "auth_ok":
                         err = str(auth_msg.get("error") or "WebSocket authentication rejected.")
                         log_event("ws_auth_rejected", status="auth_error", detail=err, level="WARN")
-                        # Try refreshing access token once on next loop
                         await asyncio.to_thread(self.pairing.get_access_token, True)
                         self._set_status("Authentication required", err)
                         await asyncio.sleep(backoff)
                         backoff = min(backoff * 1.7, self.config.reconnect_max_sec)
                         continue
 
-                    # Sync permissions received from backend
                     if isinstance(auth_msg.get("permissions"), dict):
                         self.system.update_permissions(auth_msg["permissions"])
 
@@ -309,7 +319,7 @@ class CompanionWebSocketClient:
             reason = str(msg.get("reason") or "Disconnected by owner.")
             if "unpair" in reason.lower():
                 self.pairing.clear_auth()
-                self.pairing.reset_session_prompts()
+                self._notify_pairing_code(None, None)
                 self._set_status("Disconnected", reason)
             else:
                 self._pause_event.set()
@@ -340,7 +350,6 @@ class CompanionWebSocketClient:
                 )
                 return
 
-            # Run command off the event loop so heartbeats keep flowing
             asyncio.create_task(self._execute_and_reply(ws, cmd))
 
     async def _execute_and_reply(self, ws: Any, command: dict[str, Any]) -> None:

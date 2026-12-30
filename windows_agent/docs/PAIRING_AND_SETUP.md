@@ -45,14 +45,13 @@ python -m windows_agent.main --tray
 
 ## 2. Pair Your Windows PC with Google AI Studio (One-Time Setup)
 
-1. Open **NOVA AI** in Google AI Studio and sign in as your owner account (`ajingd31@gmail.com`).
-2. Click the **Windows PC** status badge at the top of the Live Agent screen, then click **CONNECT WINDOWS**.
-3. The backend generates a unique temporary pairing code (e.g., `NOVA-4829-K7`, valid for **5 minutes**, single-use) and displays both the **pairing code** and a **QR code** directly in the web app.
-4. Launch **NOVA AI Windows Companion** on your Windows PC from the Start Menu (or right-click the tray icon → **Check for Pairing Request**).
-5. The Windows Companion automatically detects the pending pairing request, shows your account email and the matching pairing code, and asks you to approve.
-6. Click **Approve & Connect** on your Windows PC (or pass `--pair-qr <json-or-file>` in headless mode).
-7. Your Windows Companion saves its device credential (protected with Windows DPAPI in `%APPDATA%\NovaCompanion\device_auth.json`), fetches a 15-minute access token, and connects outbound over encrypted `wss://`.
-8. The web header badge updates automatically from **Disconnected** → **Connecting** → **Connected**, displaying your Windows device name along with **Reconnect** and **Disconnect** controls.
+1. Launch **NOVA AI Windows Companion** from the Start Menu (or system tray icon).
+2. On first launch it generates a **10-minute single-use pairing code** locally on your Windows PC (e.g., `NOVA-4829-K7`) and displays it right in the **system tray menu** (`Pairing Code: NOVA-XXXX-XX`).
+3. Open **NOVA AI** in Google AI Studio and sign in as your owner account (`ajingd31@gmail.com`).
+4. Click the **Windows PC** status badge at the top of the Live Agent screen.
+5. Copy the pairing code from your Windows Companion system tray menu into **"Enter Windows Companion Pairing Code"** and click **Connect PC**.
+6. Your Windows Companion claims its device ID + refresh credential (protected with Windows DPAPI in `%APPDATA%\NovaCompanion\device_auth.json`), fetches a 15-minute access token, and connects outbound over encrypted `wss://`.
+7. The header badge changes from **Disconnected** → **Connecting** → **Connected** only after the authenticated WebSocket connects.
 
 ---
 
@@ -95,7 +94,7 @@ python -m windows_agent.main --tray
 | Issue | Cause & Fix |
 |---|---|
 | Badge stays **Disconnected** | Verify the tray app is running and `NOVA_RELAY_URL` matches your active app URL. Check **View Logs** in the tray menu. |
-| Pairing code says **Expired / Not found** | Codes expire after 5 minutes and are single-use. Click **New Code** or **CONNECT WINDOWS** in the Nova AI web app to issue a fresh pairing session. |
+| Pairing code says **Expired / Not found** | Codes expire after 10 minutes and are single-use. Right-click the Windows Companion tray icon → **Generate New Pairing Code**. |
 | Google Maps didn't toggle Satellite automatically | Run `python -m playwright install chromium` so Playwright can click the Layers/Satellite UI control directly. |
 | Notepad opens but typing isn't verified | Keep the Notepad window unfocused-free for ~1s while NOVA enters text; check that **Allow Mouse & Keyboard** is checked. |
 | Server restarted and PC asks to pair again | Set a persistent `COMPANION_SIGNING_SECRET` in server environment secrets. Note that Cloud Run single-instance temp storage resets on cold redeploy. |

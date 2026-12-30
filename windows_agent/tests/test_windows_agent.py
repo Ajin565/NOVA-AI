@@ -222,29 +222,13 @@ class WindowsAgentCoreTests(unittest.TestCase):
         self.assertTrue(stop_res["ok"])
         self.assertTrue(self.engine.stop_event.is_set())
 
-    def test_web_initiated_qr_validation_and_dismissal(self) -> None:
-        from windows_agent.relay_client import NovaRelayClient
+    def test_local_pairing_code_generation(self) -> None:
+        from windows_agent.relay_client import generate_local_pairing_code
 
-        client = NovaRelayClient(config=self.config, engine=self.engine)
-
-        # Invalid JSON QR payload must be rejected cleanly
-        ok_bad_json, msg_bad_json = client.pair_from_qr_payload("{not-json")
-        self.assertFalse(ok_bad_json)
-        self.assertIn("Invalid QR payload", msg_bad_json)
-
-        # Wrong payload type must be rejected cleanly
-        ok_wrong_type, msg_wrong_type = client.pair_from_qr_payload(json.dumps({"type": "other", "sessionId": "s1"}))
-        self.assertFalse(ok_wrong_type)
-        self.assertIn("not a NOVA AI pairing request", msg_wrong_type)
-
-        # Missing pairingCode/sessionId must be rejected cleanly
-        ok_missing, msg_missing = client.pair_from_qr_payload(json.dumps({"type": "nova_pair", "sessionId": "s1"}))
-        self.assertFalse(ok_missing)
-        self.assertIn("Missing sessionId or pairingCode", msg_missing)
-
-        # Dismissing a pending session tracks its ID cleanly
-        client.dismiss_pending_pairing("pair_sess_123")
-        self.assertIn("pair_sess_123", client._dismissed_session_ids)
+        codes = {generate_local_pairing_code() for _ in range(50)}
+        self.assertEqual(len(codes), 50)
+        for code in codes:
+            self.assertRegex(code, r"^NOVA-[0-9]{4}-[A-Z0-9]{2}$")
 
 
 if __name__ == "__main__":

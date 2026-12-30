@@ -1,4 +1,4 @@
-"""Windows system-tray UI for the NOVA AI Desktop Companion (Auto-Pairing Flow)."""
+"""Windows system-tray UI for the NOVA AI Desktop Companion (Authoritative Tray Pairing Code)."""
 
 from __future__ import annotations
 
@@ -32,23 +32,44 @@ def _make_tray_icon(status: str) -> Any:
     return img
 
 
-def _show_approve_pairing_dialog(client: NovaRelayClient, pending: dict[str, Any]) -> None:
-    """Display the auto-detected pairing request from NOVA AI web app for one-click PC approval."""
+def _copy_text(text: str) -> None:
+    if not text:
+        return
+    try:
+        import pyperclip  # type: ignore
 
+        pyperclip.copy(text)
+        return
+    except Exception:
+        pass
+    try:
+        r = tk.Tk()
+        r.withdraw()
+        r.clipboard_clear()
+        r.clipboard_append(text)
+        r.update()
+        r.destroy()
+    except Exception:
+        pass
+
+
+def _show_pairing_code_dialog(client: NovaRelayClient, force_new: bool = False) -> None:
     def _worker() -> None:
+        if force_new or not client.pairing_code:
+            ok, res = client.request_new_pairing_code()
+            if not ok:
+                messagebox.showerror("NOVA AI Pairing", res)
+                return
+
         root = tk.Tk()
-        root.title("NOVA AI — Approve Windows Pairing")
+        root.title("NOVA AI — Windows Companion Pairing Code")
         root.geometry("430x250")
         root.attributes("-topmost", True)
         root.configure(bg="#0b0b14")
 
-        code = str(pending.get("pairingCode") or "")
-        owner = str(pending.get("ownerEmail") or "NOVA AI Owner")
-        sid = str(pending.get("sessionId") or "")
-
         tk.Label(
             root,
-            text="Pairing Request Detected",
+            text="Windows Companion Pairing Code",
             fg="#ffffff",
             bg="#0b0b14",
             font=("Segoe UI", 13, "bold"),
@@ -56,15 +77,16 @@ def _show_approve_pairing_dialog(client: NovaRelayClient, pending: dict[str, Any
 
         tk.Label(
             root,
-            text=f"Account: {owner}\nDevice: {client.config.device_name}\nVerify this code matches NOVA AI:",
+            text=f"Device: {client.config.device_name}\nCopy this code into NOVA AI and click Connect PC:",
             fg="#cbd5e1",
             bg="#0b0b14",
             font=("Segoe UI", 9),
         ).pack(pady=4)
 
+        code_var = tk.StringVar(value=client.pairing_code or "Generating...")
         tk.Label(
             root,
-            text=code,
+            textvariable=code_var,
             fg="#38bdf8",
             bg="#07070f",
             font=("Consolas", 18, "bold"),
@@ -72,42 +94,39 @@ def _show_approve_pairing_dialog(client: NovaRelayClient, pending: dict[str, Any
             pady=6,
         ).pack(pady=8)
 
-        status_var = tk.StringVar(value="")
-        tk.Label(root, textvariable=status_var, fg="#f87171", bg="#0b0b14", font=("Segoe UI", 9)).pack()
-
         btn_frame = tk.Frame(root, bg="#0b0b14")
         btn_frame.pack(pady=10)
 
-        def on_approve() -> None:
-            approve_btn.config(state="disabled", text="Connecting...")
-            ok, msg = client.approve_pending_pairing(pending)
+        def on_copy() -> None:
+            if client.pairing_code:
+                _copy_text(client.pairing_code)
+                copy_btn.config(text="Copied!")
+                root.after(1500, lambda: copy_btn.config(text="Copy Code") if root.winfo_exists() else None)
+
+        def on_new() -> None:
+            ok, msg = client.request_new_pairing_code()
             if ok:
-                root.destroy()
+                code_var.set(msg)
             else:
-                status_var.set(msg)
-                approve_btn.config(state="normal", text="Approve & Connect")
+                messagebox.showerror("NOVA AI Pairing", msg, parent=root)
 
-        def on_deny() -> None:
-            client.dismiss_pending_pairing(sid)
-            root.destroy()
-
-        approve_btn = tk.Button(
+        copy_btn = tk.Button(
             btn_frame,
-            text="Approve & Connect",
-            command=on_approve,
-            bg="#10b981",
-            fg="#000000",
+            text="Copy Code",
+            command=on_copy,
+            bg="#0284c7",
+            fg="#ffffff",
             font=("Segoe UI", 9, "bold"),
             padx=14,
             pady=5,
             relief="flat",
         )
-        approve_btn.pack(side="left", padx=6)
+        copy_btn.pack(side="left", padx=6)
 
         tk.Button(
             btn_frame,
-            text="Deny",
-            command=on_deny,
+            text="New Code",
+            command=on_new,
             bg="#1e293b",
             fg="#ffffff",
             font=("Segoe UI", 9),
@@ -117,20 +136,6 @@ def _show_approve_pairing_dialog(client: NovaRelayClient, pending: dict[str, Any
         ).pack(side="left", padx=6)
 
         root.mainloop()
-
-    threading.Thread(target=_worker, daemon=True).start()
-
-
-def _check_for_pairing_now(client: NovaRelayClient) -> None:
-    def _worker() -> None:
-        pending = client.fetch_pending_pairing()
-        if pending:
-            _show_approve_pairing_dialog(client, pending)
-        else:
-            messagebox.showinfo(
-                "NOVA AI Pairing",
-                "No pending pairing request found.\n\nClick CONNECT WINDOWS in the NOVA AI web app first, and this PC will detect it automatically.",
-            )
 
     threading.Thread(target=_worker, daemon=True).start()
 
@@ -166,14 +171,14 @@ def run_tray_app(config: AgentConfig | None = None) -> None:
         icon = icon_holder.get("icon")
         if icon:
             icon.icon = _make_tray_icon(status)
-            icon.title = f"NOVA AI Companion — {status}"
+            code_part = f" | Code: {client.pairing_code}" if client.pairing_code else ""
+            icon.title = f"NOVA AI Companion — {status}{code_part}"
             try:
                 icon.update_menu()
             except Exception:
                 pass
 
     client.on_status = on_status
-    client.on_pending_pairing = lambda pending: _show_approve_pairing_dialog(client, pending)
 
     def toggle_perm(key: str) -> None:
         cur = bool(client.engine.permissions.get(key))
@@ -193,9 +198,13 @@ def run_tray_app(config: AgentConfig | None = None) -> None:
         return pystray.Menu(
             pystray.MenuItem(lambda _: f"Status: {client.status}", None, enabled=False),
             pystray.MenuItem(
-                lambda _: f"Account: {client.owner_email or 'Not paired'}",
-                None,
-                enabled=False,
+                lambda _: (
+                    f"Account: {client.owner_email}"
+                    if client.owner_email
+                    else f"Pairing Code: {client.pairing_code or 'Generating...'}"
+                ),
+                lambda _i, _m: _copy_text(client.pairing_code or "") if not client.owner_email and client.pairing_code else None,
+                enabled=lambda _: bool(not client.owner_email and client.pairing_code),
             ),
             pystray.MenuItem(
                 lambda _: f"Device: {client.config.device_name} ({client.device_id or 'Unpaired'})",
@@ -203,7 +212,8 @@ def run_tray_app(config: AgentConfig | None = None) -> None:
                 enabled=False,
             ),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Check for Pairing Request", lambda _i, _m: _check_for_pairing_now(client)),
+            pystray.MenuItem("Show Pairing Code", lambda _i, _m: _show_pairing_code_dialog(client, force_new=False)),
+            pystray.MenuItem("Generate New Pairing Code", lambda _i, _m: _show_pairing_code_dialog(client, force_new=True)),
             pystray.MenuItem("Reconnect", lambda _i, _m: client.reconnect()),
             pystray.MenuItem("Stop Connection", lambda _i, _m: client.stop()),
             pystray.MenuItem("Emergency Stop Automation", lambda _i, _m: client.engine.trigger_emergency_stop()),
@@ -250,6 +260,5 @@ def run_tray_app(config: AgentConfig | None = None) -> None:
     )
     icon_holder["icon"] = icon
 
-    # Automatically starts polling for pending web pairing request (if unpaired) or connects WSS (if paired)
     client.start()
     icon.run()

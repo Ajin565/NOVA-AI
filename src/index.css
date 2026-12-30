@@ -210,3 +210,13 @@ h3,
 .nova-fade-in {
   animation: nova-fade-in 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+div#root:nth-of-type(1)
+  > div:nth-of-type(1)
+  > main:nth-of-type(1)
+  > div:nth-of-type(1)
+  > div:nth-of-type(2)
+  > div:nth-of-type(113)
+  > div:nth-of-type(1) {
+  width: 211.5px;
+}

@@ -12,7 +12,6 @@ import {
   Monitor,
   Pause,
   Play,
-  RefreshCw,
   Send,
   ShieldAlert,
   Smartphone,
@@ -20,7 +19,6 @@ import {
   Terminal,
   XCircle,
 } from 'lucide-react';
-import QRCode from 'qrcode';
 import {
   confirmAgentActionApi,
   runAutonomousAgentStream,
@@ -31,6 +29,7 @@ import {
   type AgentMediaAction,
   type AgentPendingConfirmation,
   type AgentSearchSource,
+  type AgentStepEvent,
   type AgentTerminalResult,
   type AgentToolRecord,
   type AgentWindowsAction,
@@ -45,16 +44,10 @@ import {
 } from '../lib/firestoreService';
 import { LiveVoiceSession } from '../lib/liveVoiceClient';
 import {
-  cancelWebPairing,
-  disconnectCompanionDevice,
   fetchCompanionStatus,
   INITIAL_COMPANION_STATE,
-  reconnectCompanionDevice,
   sendConfirmedCompanionEmail,
-  startWebPairing,
   subscribeCompanionStatus,
-  triggerCompanionEmergencyStop,
-  updateCompanionPermissions,
   type CompanionStateSnapshot,
 } from '../lib/companionClient';
 import {
@@ -143,11 +136,14 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
   const [windowsTokenInput, setWindowsTokenInput] = useState(() => getSavedWindowsToken());
   const [windowsBusyMsgId, setWindowsBusyMsgId] = useState<string | null>(null);
   const [companionState, setCompanionState] = useState<CompanionStateSnapshot>(INITIAL_COMPANION_STATE);
-  const [companionPanelOpen, setCompanionPanelOpen] = useState(false);
-  const [pairingBusy, setPairingBusy] = useState(false);
-  const [pairingFeedback, setPairingFeedback] = useState<string | null>(null);
-  const [pairingQrDataUrl, setPairingQrDataUrl] = useState<string | null>(null);
-  const [pairingSecondsLeft, setPairingSecondsLeft] = useState<number>(0);
+  const [activeTask, setActiveTask] = useState<{
+    goal: string;
+    app: string;
+    phase: AgentStepEvent['phase'];
+    status: AgentExecutionStatus;
+    steps: AgentStepEvent[];
+    summary: string;
+  } | null>(null);
 
   const liveSessionRef = useRef<LiveVoiceSession | null>(null);
   const activeLiveUserIdRef = useRef<string | null>(null);
@@ -374,6 +370,11 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
     setRunning(false);
     setStatus('Pending');
     setActivityLabel('Stopped — tap mic to talk');
+    setActiveTask((prev) =>
+      prev
+        ? { ...prev, status: 'Failed', summary: 'Agent stopped by owner (Emergency Stop sent).' }
+        : null
+    );
     try {
       await stopAgentRunApi();
     } catch {
@@ -598,6 +599,21 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
       setRunning(true);
       setStatus('Running');
       setActivityLabel('Working...');
+      setActiveTask({
+        goal,
+        app: companionState.connected ? 'Windows PC' : 'Web Agent',
+        phase: 'understand',
+        status: 'Running',
+        steps: [
+          {
+            phase: 'understand',
+            summary: 'Understanding instruction and selecting safe tools...',
+            status: 'Running',
+            timestamp: new Date().toISOString(),
+          },
+        ],
+        summary: 'Analyzing task...',
+      });
 
       const userId = `u_${Date.now()}`;
       const assistantId = `a_${Date.now() + 1}`;
@@ -623,9 +639,28 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
         await runAutonomousAgentStream(
           { goal, projectId: 'live-agent', language: 'bilingual', history: historyPayload },
           {
+            onRunStarted: () => {
+              setActiveTask((prev) => (prev ? { ...prev, phase: 'plan', status: 'Running' } : prev));
+            },
+            onAgentStep: (step) => {
+              setActivityLabel(step.summary || step.phase);
+              setActiveTask((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      phase: step.phase,
+                      app: step.app || prev.app,
+                      status: step.status,
+                      summary: step.summary,
+                      steps: [...prev.steps.slice(-7), step],
+                    }
+                  : prev
+              );
+            },
             onStatus: ({ status: s, message }) => {
               setStatus(s);
               setActivityLabel(message || s);
+              setActiveTask((prev) => (prev ? { ...prev, status: s, summary: message || s } : prev));
               setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, status: s } : m)));
             },
             onToolStart: (record) => {
@@ -688,6 +723,16 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
               finalAnswer = done.answer || assembled || 'Done.';
               setStatus(done.status);
               setActivityLabel(done.status);
+              setActiveTask((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      status: done.status,
+                      phase: done.status === 'Failed' ? 'recover' : 'verify',
+                      summary: finalAnswer.slice(0, 140),
+                    }
+                  : prev
+              );
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantId
@@ -711,6 +756,9 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
           const msg = err instanceof Error ? err.message : 'Agent request failed.';
           setStatus('Failed');
           setActivityLabel(msg);
+          setActiveTask((prev) =>
+            prev ? { ...prev, status: 'Failed', phase: 'recover', summary: msg } : prev
+          );
           setMessages((prev) =>
             prev.map((m) =>
               m.id === assistantId
@@ -724,7 +772,7 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
         if (runAbortRef.current === controller) runAbortRef.current = null;
       }
     },
-    [applyAppLaunch, applyMediaAction, applyWindowsAction, messages, persistMessage, running]
+    [applyAppLaunch, applyMediaAction, applyWindowsAction, companionState.connected, messages, persistMessage, running]
   );
 
   const handleConfirm = async (approved: boolean) => {
@@ -772,39 +820,6 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
     };
   }, []);
 
-  // Generate real scannable QR code data URL and live expiry countdown for active pairing session
-  useEffect(() => {
-    const active = companionState.activePairing;
-    if (!active || companionState.connected) {
-      setPairingQrDataUrl(null);
-      setPairingSecondsLeft(0);
-      return;
-    }
-    let cancelled = false;
-    void QRCode.toDataURL(active.qrPayload, {
-      width: 176,
-      margin: 1,
-      color: { dark: '#0b0b16', light: '#f4f4ff' },
-    })
-      .then((url) => {
-        if (!cancelled) setPairingQrDataUrl(url);
-      })
-      .catch(() => {
-        if (!cancelled) setPairingQrDataUrl(null);
-      });
-
-    const tick = () => {
-      const remaining = Math.max(0, Math.ceil((new Date(active.expiresAt).getTime() - Date.now()) / 1000));
-      setPairingSecondsLeft(remaining);
-    };
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [companionState.activePairing, companionState.connected]);
-
   const orbState: OrbState = speaking
     ? 'speaking'
     : running || voiceConnecting
@@ -817,9 +832,9 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
 
   return (
     <div className="flex h-dvh w-full flex-col bg-[#06060b] text-[#f4f4f8]">
-      {/* Minimal Header — NOVA AI branding + small live activity indicator + sign out */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.08] bg-[#080811]/90 px-4 backdrop-blur-md sm:px-6">
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* Minimal Header — NOVA AI branding + install button + live activity indicator + sign out */}
+      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#080811]/90 px-3 backdrop-blur-md sm:px-6">
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
           <img
             src={NOVA_ASSETS.orbEmblem}
             alt=""
@@ -835,35 +850,9 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
           </span>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0 relative">
-          <button
-            type="button"
-            onClick={() => setCompanionPanelOpen((prev) => !prev)}
-            className="flex items-center gap-1.5 rounded-md border border-white/[0.1] bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-[#d8d8ee] hover:border-violet-400/45 transition-colors cursor-pointer shrink-0"
-            title={`Windows Companion: ${companionState.status}`}
-            aria-expanded={companionPanelOpen}
-          >
-            <span
-              className={`h-2 w-2 rounded-full shrink-0 ${
-                companionState.status === 'Connected'
-                  ? 'bg-emerald-400'
-                  : companionState.status === 'Execution busy'
-                    ? 'bg-sky-400 animate-pulse'
-                    : companionState.status === 'Connecting'
-                      ? 'bg-amber-400 animate-pulse'
-                      : companionState.status === 'Authentication required'
-                        ? 'bg-violet-400'
-                        : companionState.status === 'Execution failed'
-                          ? 'bg-rose-400'
-                          : 'bg-slate-500'
-              }`}
-            />
-            <Monitor className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden sm:inline whitespace-nowrap">{companionState.status}</span>
-          </button>
-
+        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
           <div
-            className="flex items-center gap-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] px-2.5 py-1 text-xs text-[#cfcfe4] max-w-[160px] sm:max-w-[260px]"
+            className="flex items-center gap-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] px-2.5 py-1 text-xs text-[#cfcfe4] max-w-[180px] md:max-w-[260px]"
             aria-live="polite"
           >
             <StatusGlyph status={voiceActive && !running && !speaking ? 'Running' : status} />
@@ -879,241 +868,6 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
           >
             <LogOut className="h-4 w-4" />
           </button>
-
-          {companionPanelOpen && (
-            <div className="absolute right-0 top-11 z-40 w-[330px] max-w-[92vw] rounded-2xl border border-white/[0.14] bg-[#0b0b16]/98 p-4 shadow-2xl backdrop-blur-xl space-y-3 text-xs">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-white">Windows PC Companion</p>
-                  <p className="mt-0.5 text-[11px] text-[#a5a5c2]">
-                    Status:{' '}
-                    <span
-                      className={`font-semibold ${
-                        companionState.status === 'Connected'
-                          ? 'text-emerald-300'
-                          : companionState.status === 'Connecting'
-                            ? 'text-amber-300'
-                            : companionState.status === 'Execution failed'
-                              ? 'text-rose-300'
-                              : 'text-white'
-                      }`}
-                    >
-                      {companionState.status}
-                    </span>
-                  </p>
-                  {companionState.device && (
-                    <p className="mt-0.5 truncate text-[11px] text-[#b4c4dc]">
-                      {companionState.device.deviceName} · {companionState.device.osVersion}
-                    </p>
-                  )}
-                  {companionState.lastError && (
-                    <p className="mt-1 text-[11px] text-rose-300">{companionState.lastError}</p>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setCompanionPanelOpen(false)}
-                  className="rounded p-1 text-[#8d8da6] hover:text-white cursor-pointer"
-                  aria-label="Close Windows PC panel"
-                >
-                  ✕
-                </button>
-              </div>
-
-              {/* Automatic Web-Initiated Pairing Flow (NO manual tray code typing!) */}
-              {!companionState.connected && !companionState.activePairing && (
-                <div className="space-y-2.5 rounded-xl border border-violet-400/25 bg-violet-500/[0.07] p-3">
-                  <p className="text-[11px] text-[#d6d0f5]">
-                    Connect your Windows PC automatically. NOVA AI generates a temporary pairing code and QR code—just open the Windows Companion to approve.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={pairingBusy}
-                    onClick={async () => {
-                      setPairingBusy(true);
-                      setPairingFeedback(null);
-                      try {
-                        const res = await startWebPairing();
-                        if (res.ok && res.state) {
-                          setCompanionState(res.state);
-                          setPairingFeedback('Open NOVA AI Windows Companion on your PC to approve pairing.');
-                        } else {
-                          setPairingFeedback(res.error || 'Could not start pairing session.');
-                        }
-                      } catch (err) {
-                        setPairingFeedback(err instanceof Error ? err.message : 'Pairing start failed.');
-                      } finally {
-                        setPairingBusy(false);
-                      }
-                    }}
-                    className="w-full rounded-lg bg-violet-500 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-400 disabled:opacity-50 cursor-pointer"
-                  >
-                    {pairingBusy ? 'Starting Pairing...' : 'CONNECT WINDOWS'}
-                  </button>
-                  {pairingFeedback && <p className="text-[11px] text-sky-200">{pairingFeedback}</p>}
-                </div>
-              )}
-
-              {!companionState.connected && companionState.activePairing && (
-                <div className="space-y-2.5 rounded-xl border border-amber-400/30 bg-amber-500/[0.06] p-3 text-center">
-                  <p className="text-[11px] font-medium text-amber-100">
-                    {companionState.activePairing.status === 'approved'
-                      ? 'Approved! Verifying live WebSocket connection...'
-                      : 'Open NOVA AI Windows Companion — it will detect this request automatically'}
-                  </p>
-
-                  <div className="rounded-lg border border-white/[0.12] bg-black/50 py-2">
-                    <p className="text-[10px] uppercase tracking-wider text-[#9b9bb5]">Pairing Code</p>
-                    <p className="mt-0.5 font-mono text-lg font-bold tracking-widest text-sky-300">
-                      {companionState.activePairing.pairingCode}
-                    </p>
-                  </div>
-
-                  {pairingQrDataUrl && (
-                    <div className="flex justify-center">
-                      <img
-                        src={pairingQrDataUrl}
-                        alt={`QR code for pairing code ${companionState.activePairing.pairingCode}`}
-                        width={156}
-                        height={156}
-                        className="rounded-xl border border-white/15 bg-white p-1.5"
-                      />
-                    </div>
-                  )}
-
-                  <p className="text-[11px] text-[#a5a5c2]">
-                    {pairingSecondsLeft > 0
-                      ? `Expires in ${Math.floor(pairingSecondsLeft / 60)}:${String(pairingSecondsLeft % 60).padStart(2, '0')}`
-                      : 'Expired — start a new session'}
-                  </p>
-
-                  <div className="flex items-center justify-center gap-2">
-                    <button
-                      type="button"
-                      disabled={pairingBusy}
-                      onClick={async () => {
-                        setPairingBusy(true);
-                        try {
-                          const res = await startWebPairing();
-                          if (res.ok && res.state) setCompanionState(res.state);
-                        } finally {
-                          setPairingBusy(false);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] text-white hover:bg-white/10 cursor-pointer"
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                      New Code
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const next = await cancelWebPairing();
-                        if (next) setCompanionState(next);
-                        setPairingFeedback(null);
-                      }}
-                      className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] text-[#d6d6ea] hover:bg-white/10 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {companionState.device && (
-                <div className="space-y-1.5 border-t border-white/[0.08] pt-2.5 text-[11px]">
-                  <p className="font-medium text-[#c0c0d8]">Permissions</p>
-                  <label className="flex items-center justify-between gap-2 text-[#a5a5c2] cursor-pointer">
-                    <span>Allow Mouse &amp; Keyboard</span>
-                    <input
-                      type="checkbox"
-                      checked={companionState.device.permissions.allowMouseKeyboard}
-                      onChange={(e) => {
-                        void updateCompanionPermissions({ allowMouseKeyboard: e.target.checked }).then((r) => {
-                          if (r.state) setCompanionState(r.state);
-                        });
-                      }}
-                    />
-                  </label>
-                  <label className="flex items-center justify-between gap-2 text-[#a5a5c2] cursor-pointer">
-                    <span>Allow Browser Automation</span>
-                    <input
-                      type="checkbox"
-                      checked={companionState.device.permissions.allowBrowserAutomation}
-                      onChange={(e) => {
-                        void updateCompanionPermissions({ allowBrowserAutomation: e.target.checked }).then((r) => {
-                          if (r.state) setCompanionState(r.state);
-                        });
-                      }}
-                    />
-                  </label>
-                  <label className="flex items-center justify-between gap-2 text-[#a5a5c2] cursor-pointer">
-                    <span>Allow Screen Capture Upload</span>
-                    <input
-                      type="checkbox"
-                      checked={companionState.device.permissions.allowScreenCapture}
-                      onChange={(e) => {
-                        void updateCompanionPermissions({ allowScreenCapture: e.target.checked }).then((r) => {
-                          if (r.state) setCompanionState(r.state);
-                        });
-                      }}
-                    />
-                  </label>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.08] pt-2.5">
-                {companionState.device && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await reconnectCompanionDevice();
-                      if (res.state) setCompanionState(res.state);
-                      setPairingFeedback(
-                        res.online
-                          ? 'Connection verified and active.'
-                          : 'Waiting for Windows Companion to reconnect...'
-                      );
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1.5 text-xs font-medium text-sky-100 hover:bg-sky-500/25 cursor-pointer"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    Reconnect
-                  </button>
-                )}
-                {companionState.device && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const next = await disconnectCompanionDevice(true);
-                      if (next) setCompanionState(next);
-                      setPairingFeedback('Windows PC disconnected and unpaired.');
-                    }}
-                    className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs text-[#d6d6ea] hover:bg-white/10 cursor-pointer"
-                  >
-                    Disconnect
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await triggerCompanionEmergencyStop();
-                    if (res.state) setCompanionState(res.state);
-                    setActivityLabel('Emergency stop sent to Windows Companion.');
-                    setPairingFeedback(
-                      res.sentToCompanion
-                        ? `Emergency stop sent (${res.cancelledCommands} cancelled).`
-                        : `Cancelled ${res.cancelledCommands} pending command(s).`
-                    );
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 cursor-pointer"
-                >
-                  <Square className="h-3 w-3 fill-white" />
-                  Emergency Stop
-                </button>
-              </div>
-            </div>
-          )}
         </div>
       </header>
 
@@ -1143,6 +897,69 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
                   Tap the orb or microphone to speak naturally in Tamil or English. I listen, act with real tools, and speak the result.
                 </p>
               </>
+            )}
+
+            {activeTask && (
+              <div className="mt-3 w-full max-w-xl rounded-xl border border-white/[0.09] bg-[#0b0b15] px-3.5 py-2.5 text-left text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <StatusGlyph status={activeTask.status} />
+                    <span className="truncate font-medium text-white">{activeTask.goal}</span>
+                  </div>
+                  {running ? (
+                    <button
+                      type="button"
+                      onClick={() => void stopAll()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 cursor-pointer"
+                    >
+                      <Square className="h-2.5 w-2.5 fill-white" />
+                      Stop Agent
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTask(null)}
+                      className="shrink-0 text-[11px] text-[#8d8da6] hover:text-white cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  )}
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#9b9bb8]">
+                  <span>
+                    App: <span className="text-sky-300">{activeTask.app}</span>
+                  </span>
+                  <span>
+                    Phase: <span className="uppercase text-violet-300">{activeTask.phase}</span>
+                  </span>
+                  <span>
+                    Status:{' '}
+                    <span
+                      className={
+                        activeTask.status === 'Completed and verified'
+                          ? 'text-emerald-300'
+                          : activeTask.status === 'Failed'
+                            ? 'text-rose-300'
+                            : 'text-amber-300'
+                      }
+                    >
+                      {activeTask.status}
+                    </span>
+                  </span>
+                </div>
+                {activeTask.steps.length > 0 && (
+                  <div className="mt-2 max-h-24 space-y-1 overflow-y-auto border-t border-white/[0.06] pt-1.5">
+                    {activeTask.steps.slice(-4).map((step, idx) => (
+                      <div key={`${step.timestamp}_${idx}`} className="flex items-start gap-1.5 text-[11px] text-[#b4b4ce]">
+                        <span className="shrink-0 font-mono text-[10px] uppercase text-sky-400/90">
+                          {step.phase}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{step.summary}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
@@ -1429,18 +1246,9 @@ export function LiveAgent({ ownerId, onSignOut }: LiveAgentProps) {
                           )}
 
                           {msg.windowsOutcome?.bridgeOffline && (
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-amber-200/90">
-                              <span>
-                                Desktop control unavailable while disconnected. Pair your Windows PC via the top status badge.
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setCompanionPanelOpen(true)}
-                                className="rounded-md border border-violet-400/40 bg-violet-500/15 px-2 py-0.5 text-[11px] font-medium text-violet-100 hover:bg-violet-500/25 cursor-pointer"
-                              >
-                                Pair Windows PC
-                              </button>
-                            </div>
+                            <p className="text-[11px] text-amber-200/90">
+                              Desktop control is unavailable in this session.
+                            </p>
                           )}
                         </div>
                       )}

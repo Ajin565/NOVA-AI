@@ -1,0 +1,134 @@
+name: Build Android Debug APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-debug-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP_NAME: NOVA AI
+  APP_ID: com.novaai.app
+  APK_NAME: NOVA-AI-debug.apk
+  # Optional: override via GitHub repo variable NOVA_APP_URL
+  NOVA_APP_URL: ${{ vars.NOVA_APP_URL || 'https://ais-pre-vrb4e2see6rcd3v77qdzae-390378942324.asia-east1.run.app' }}
+
+jobs:
+  build-debug-apk:
+    name: Build Debug APK & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies & build web bundle
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+          npm run build
+
+      - name: Ensure Android Capacitor project exists
+        run: |
+          if [ ! -f android/gradlew ]; then
+            npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+            node -e "
+              const fs = require('fs');
+              const cfg = {
+                appId: process.env.APP_ID,
+                appName: process.env.APP_NAME,
+                webDir: 'dist',
+                server: {
+                  url: process.env.NOVA_APP_URL,
+                  cleartext: false,
+                  allowNavigation: ['*']
+                }
+              };
+              fs.writeFileSync('capacitor.config.json', JSON.stringify(cfg, null, 2));
+            "
+            npx cap add android
+            # Add microphone & internet permissions for live voice features
+            node -e "
+              const fs = require('fs');
+              const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+              let xml = fs.readFileSync(manifestPath, 'utf8');
+              const perms = [
+                'android.permission.INTERNET',
+                'android.permission.RECORD_AUDIO',
+                'android.permission.MODIFY_AUDIO_SETTINGS'
+              ];
+              for (const perm of perms) {
+                if (!xml.includes(perm)) {
+                  xml = xml.replace(
+                    '<application',
+                    '    <uses-permission android:name=\"' + perm + '\" />\n    <application'
+                  );
+                }
+              }
+              fs.writeFileSync(manifestPath, xml);
+            "
+          fi
+          if [ -f capacitor.config.json ] && command -v npx >/dev/null 2>&1; then
+            npx cap sync android || true
+          fi
+
+      - name: Grant execute permission to Gradle wrapper
+        run: chmod +x android/gradlew
+
+      - name: Build Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Stage Debug APK
+        run: |
+          mkdir -p release-artifacts
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-artifacts/${APK_NAME}"
+          ls -lh "release-artifacts/${APK_NAME}"
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-ai-debug-apk
+          path: release-artifacts/${{ env.APK_NAME }}
+          if-no-files-found: error
+
+      - name: Publish Debug APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: NOVA AI Debug APK (Latest)
+          body: |
+            Automated debug APK build for **${{ env.APP_NAME }}** from commit `${{ github.sha }}`.
+
+            Direct download: **${{ env.APK_NAME }}** below.
+          make_latest: 'true'
+          draft: false
+          prerelease: false
+          files: release-artifacts/${{ env.APK_NAME }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

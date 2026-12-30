@@ -6,7 +6,6 @@ import argparse
 import json
 import sys
 import time
-from pathlib import Path
 
 from .agent_engine import NovaWindowsAgentEngine
 from .bridge_server import run_bridge_server
@@ -14,34 +13,22 @@ from .config import AgentConfig
 from .relay_client import NovaRelayClient
 
 
-def _run_relay_headless(config: AgentConfig, pair_qr: str | None = None) -> None:
-    def on_pending(pending: dict) -> None:
-        code = pending.get("pairingCode", "")
-        owner = pending.get("ownerEmail", "NOVA AI")
-        print(f"\n=== Pairing request detected from {owner} ===")
-        print(f"Code: {code}")
-        try:
-            ans = input("Approve pairing for this Windows PC? [y/N]: ").strip().lower()
-        except EOFError:
-            ans = "n"
-        if ans in {"y", "yes"}:
-            ok, info = client.approve_pending_pairing(pending)
-            print("Approved! Connecting..." if ok else f"Failed: {info}")
-        else:
-            client.dismiss_pending_pairing(str(pending.get("sessionId") or ""))
-            print("Pairing request denied.")
+def _run_relay_headless(config: AgentConfig) -> None:
+    def on_status(status: str, err: str | None) -> None:
+        msg = f" ({err})" if err else ""
+        print(f"[NOVA Windows Companion] {status}{msg}", flush=True)
 
-    client = NovaRelayClient(config, on_pending_pairing=on_pending)
-    if pair_qr:
-        raw = Path(pair_qr).read_text(encoding="utf-8") if Path(pair_qr).exists() else pair_qr
-        ok, info = client.pair_from_qr_payload(raw)
-        print("QR Pairing approved! Connecting..." if ok else f"QR Pairing failed: {info}")
-
+    client = NovaRelayClient(config, on_status=on_status)
     client.start()
-    print(f"NOVA Windows Companion relay: {config.relay_url}")
+    print(f"NOVA Windows Companion relay: {config.relay_url}", flush=True)
     if not client.device_id:
-        print("Waiting for you to click CONNECT WINDOWS in the NOVA AI web app...")
-    print("Press Ctrl+C to stop.")
+        ok, info = client.request_new_pairing_code()
+        if ok:
+            print(f"\n=== Pairing Code: {info} ===", flush=True)
+            print("Enter this code in NOVA AI and click Connect PC.\n", flush=True)
+        else:
+            print(f"Could not register pairing code: {info}", flush=True)
+    print("Press Ctrl+C to stop.", flush=True)
     try:
         while True:
             time.sleep(1.0)
@@ -105,7 +92,6 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--bridge", action="store_true", help="Run localhost-only HTTP bridge (127.0.0.1:8765)")
     mode.add_argument("--cli", action="store_true", help="Run interactive JSON CLI")
     mode.add_argument("--voice", action="store_true", help="Run local microphone voice mode")
-    parser.add_argument("--pair-qr", help="Optional QR JSON payload (or file path) to approve pairing directly")
     args = parser.parse_args(argv)
 
     config = AgentConfig()
@@ -113,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         run_bridge_server(config)
         return 0
     if args.relay:
-        _run_relay_headless(config, pair_qr=args.pair_qr)
+        _run_relay_headless(config)
         return 0
     if args.cli:
         _run_cli(NovaWindowsAgentEngine(config))
@@ -128,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
         run_tray_app(config)
         return 0
 
-    _run_relay_headless(config, pair_qr=args.pair_qr)
+    _run_relay_headless(config)
     return 0
 
 

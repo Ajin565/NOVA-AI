@@ -10,9 +10,12 @@ export type CompanionConnectionStatus =
   | 'Execution failed';
 
 export interface CompanionDevicePermissions {
+  allowMouse: boolean;
+  allowKeyboard: boolean;
   allowMouseKeyboard: boolean;
   allowBrowserAutomation: boolean;
   allowScreenCapture: boolean;
+  allowFileAccess: boolean;
 }
 
 export interface CompanionPublicDevice {
@@ -27,14 +30,6 @@ export interface CompanionPublicDevice {
   online: boolean;
 }
 
-export interface CompanionActivePairing {
-  sessionId: string;
-  pairingCode: string;
-  qrPayload: string;
-  expiresAt: string;
-  status: 'pending' | 'approved';
-}
-
 export interface CompanionStateSnapshot {
   status: CompanionConnectionStatus;
   connected: boolean;
@@ -42,7 +37,6 @@ export interface CompanionStateSnapshot {
   ownerEmail: string | null;
   device: CompanionPublicDevice | null;
   activeCommandId: string | null;
-  activePairing: CompanionActivePairing | null;
   lastError: string | null;
   lastUpdatedAt: string;
 }
@@ -54,7 +48,6 @@ export const INITIAL_COMPANION_STATE: CompanionStateSnapshot = {
   ownerEmail: null,
   device: null,
   activeCommandId: null,
-  activePairing: null,
   lastError: null,
   lastUpdatedAt: '',
 };
@@ -74,34 +67,6 @@ export async function fetchCompanionStatus(): Promise<CompanionStateSnapshot> {
   if (!res.ok) throw new Error('Could not load Windows Companion status.');
   const data = (await res.json()) as { state: CompanionStateSnapshot };
   return data.state;
-}
-
-export async function startWebPairing(): Promise<{
-  ok: boolean;
-  session?: CompanionActivePairing & { relayUrl?: string };
-  state?: CompanionStateSnapshot;
-  error?: string;
-}> {
-  const res = await ownerFetch('/api/companion/pair/start', { method: 'POST' });
-  const data = (await res.json().catch(() => ({}))) as {
-    ok?: boolean;
-    session?: CompanionActivePairing & { relayUrl?: string };
-    state?: CompanionStateSnapshot;
-    error?: string;
-  };
-  return {
-    ok: Boolean(res.ok && data.ok),
-    session: data.session,
-    state: data.state,
-    error: data.error,
-  };
-}
-
-export async function cancelWebPairing(): Promise<CompanionStateSnapshot | null> {
-  const res = await ownerFetch('/api/companion/pair/cancel', { method: 'POST' });
-  if (!res.ok) return null;
-  const data = (await res.json().catch(() => ({}))) as { state?: CompanionStateSnapshot };
-  return data.state || null;
 }
 
 export async function reconnectCompanionDevice(): Promise<{
@@ -128,7 +93,7 @@ export async function approveCompanionPairingCode(
 ): Promise<{ ok: boolean; state?: CompanionStateSnapshot; error?: string }> {
   const res = await ownerFetch('/api/companion/pair/approve', {
     method: 'POST',
-    body: JSON.stringify({ pairingCode: pairingCode.trim(), deviceName }),
+    body: JSON.stringify({ pairingCode: pairingCode.replace(/[\s-]+/g, '').trim(), deviceName }),
   });
   const data = (await res.json().catch(() => ({}))) as {
     ok?: boolean;

@@ -24,6 +24,7 @@ STARTUP_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 # Exact allowlisted capabilities matching server/companionRelay.ts COMPANION_ACTIONS
 COMPANION_CAPABILITIES: list[str] = [
     "discover_apps",
+    "list_open_windows",
     "open_app",
     "close_app",
     "switch_window",
@@ -32,11 +33,19 @@ COMPANION_CAPABILITIES: list[str] = [
     "keyboard_action",
     "type_text",
     "open_and_type",
+    "ui_click_element",
     "browser_navigate",
+    "browser_click",
+    "browser_fill",
+    "browser_read_page",
     "browser_maps",
+    "browser_maps_directions",
     "browser_youtube_play",
     "get_screen_state",
     "write_in_app",
+    "manage_files",
+    "system_action",
+    "get_system_status",
     "compose_email",
     "send_email_confirmed",
     "confirm_action",
@@ -342,9 +351,12 @@ class CompanionConfig:
     heartbeat_interval_sec: float = 20.0
     reconnect_min_sec: float = 2.0
     reconnect_max_sec: float = 30.0
+    allow_mouse: bool = True
+    allow_keyboard: bool = True
     allow_mouse_keyboard: bool = True
     allow_browser_automation: bool = True
     allow_screen_capture: bool = False  # Strictly OFF by default for privacy
+    allow_file_access: bool = True
     is_windows: bool = field(default_factory=is_windows_os)
 
     @classmethod
@@ -361,19 +373,29 @@ class CompanionConfig:
             or relay
         )
         perms = saved.get("permissions") if isinstance(saved.get("permissions"), dict) else {}
+        legacy_mk = bool(perms.get("allowMouseKeyboard", True))
+        allow_mouse = bool(perms.get("allowMouse", legacy_mk))
+        allow_keyboard = bool(perms.get("allowKeyboard", legacy_mk))
         return cls(
             relay_url=relay,
             app_url=app_url,
-            allow_mouse_keyboard=bool(perms.get("allowMouseKeyboard", True)),
+            allow_mouse=allow_mouse,
+            allow_keyboard=allow_keyboard,
+            allow_mouse_keyboard=allow_mouse or allow_keyboard,
             allow_browser_automation=bool(perms.get("allowBrowserAutomation", True)),
             allow_screen_capture=bool(perms.get("allowScreenCapture", False)),
+            allow_file_access=bool(perms.get("allowFileAccess", True)),
         )
 
     def permissions_dict(self) -> dict[str, bool]:
+        self.allow_mouse_keyboard = bool(self.allow_mouse or self.allow_keyboard)
         return {
+            "allowMouse": self.allow_mouse,
+            "allowKeyboard": self.allow_keyboard,
             "allowMouseKeyboard": self.allow_mouse_keyboard,
             "allowBrowserAutomation": self.allow_browser_automation,
             "allowScreenCapture": self.allow_screen_capture,
+            "allowFileAccess": self.allow_file_access,
         }
 
     def persist_settings(self) -> None:

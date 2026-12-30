@@ -89,6 +89,7 @@ export interface AgentAppLaunch {
 export interface AgentWindowsAction {
   action:
     | 'discover_apps'
+    | 'list_open_windows'
     | 'open_app'
     | 'close_app'
     | 'switch_window'
@@ -97,11 +98,19 @@ export interface AgentWindowsAction {
     | 'keyboard_action'
     | 'type_text'
     | 'open_and_type'
+    | 'ui_click_element'
     | 'browser_navigate'
+    | 'browser_click'
+    | 'browser_fill'
+    | 'browser_read_page'
     | 'browser_maps'
+    | 'browser_maps_directions'
     | 'browser_youtube_play'
     | 'get_screen_state'
     | 'write_in_app'
+    | 'manage_files'
+    | 'system_action'
+    | 'get_system_status'
     | 'compose_email';
   params: Record<string, unknown>;
   description: string;
@@ -164,6 +173,15 @@ export interface AgentPlanStep {
   status: AgentExecutionStatus;
 }
 
+export interface AgentStepEvent {
+  phase: 'understand' | 'plan' | 'observe' | 'act' | 'verify' | 'recover';
+  app?: string;
+  action?: string;
+  summary: string;
+  status: AgentExecutionStatus;
+  timestamp: string;
+}
+
 export interface AgentPendingConfirmation {
   confirmationId: string;
   runId: string;
@@ -199,7 +217,13 @@ export function fetchAgentCapabilities(): Promise<AgentCapabilities> {
   return agentJson<AgentCapabilities>('/api/agent/capabilities');
 }
 
-export function stopAgentRunApi(): Promise<{ ok: boolean; stoppedRun: boolean; stoppedProcess: boolean }> {
+export function stopAgentRunApi(): Promise<{
+  ok: boolean;
+  stoppedRun: boolean;
+  stoppedProcess: boolean;
+  sentToCompanion?: boolean;
+  cancelledCommands?: number;
+}> {
   return agentJson('/api/agent/stop', { method: 'POST' });
 }
 
@@ -225,6 +249,7 @@ export function confirmAgentActionApi(
 export interface AgentStreamHandlers {
   onRunStarted?: (data: { runId: string; projectId: string; goal: string; status: AgentExecutionStatus }) => void;
   onPlan?: (data: { steps: AgentPlanStep[] }) => void;
+  onAgentStep?: (data: AgentStepEvent) => void;
   onStatus?: (data: { status: AgentExecutionStatus; message: string }) => void;
   onToolStart?: (data: AgentToolRecord) => void;
   onToolResult?: (data: AgentToolRecord) => void;
@@ -296,6 +321,9 @@ export async function runAutonomousAgentStream(
         break;
       case 'plan':
         handlers.onPlan?.(payload as { steps: AgentPlanStep[] });
+        break;
+      case 'agent_step':
+        handlers.onAgentStep?.(payload as AgentStepEvent);
         break;
       case 'status':
         handlers.onStatus?.(payload as { status: AgentExecutionStatus; message: string });

@@ -17,6 +17,7 @@ export type CompanionConnectionStatus =
 
 export type CompanionActionName =
   | 'discover_apps'
+  | 'list_open_windows'
   | 'open_app'
   | 'close_app'
   | 'switch_window'
@@ -25,17 +26,26 @@ export type CompanionActionName =
   | 'keyboard_action'
   | 'type_text'
   | 'open_and_type'
+  | 'ui_click_element'
   | 'browser_navigate'
+  | 'browser_click'
+  | 'browser_fill'
+  | 'browser_read_page'
   | 'browser_maps'
+  | 'browser_maps_directions'
   | 'browser_youtube_play'
   | 'get_screen_state'
   | 'write_in_app'
+  | 'manage_files'
+  | 'system_action'
+  | 'get_system_status'
   | 'compose_email'
   | 'send_email_confirmed'
   | 'confirm_action';
 
 export const COMPANION_ACTIONS: readonly CompanionActionName[] = [
   'discover_apps',
+  'list_open_windows',
   'open_app',
   'close_app',
   'switch_window',
@@ -44,11 +54,19 @@ export const COMPANION_ACTIONS: readonly CompanionActionName[] = [
   'keyboard_action',
   'type_text',
   'open_and_type',
+  'ui_click_element',
   'browser_navigate',
+  'browser_click',
+  'browser_fill',
+  'browser_read_page',
   'browser_maps',
+  'browser_maps_directions',
   'browser_youtube_play',
   'get_screen_state',
   'write_in_app',
+  'manage_files',
+  'system_action',
+  'get_system_status',
   'compose_email',
   'send_email_confirmed',
   'confirm_action',
@@ -83,9 +101,12 @@ export interface PairedDeviceRecord {
   refreshTokenHash: string;
   capabilities: string[];
   permissions: {
+    allowMouse: boolean;
+    allowKeyboard: boolean;
     allowMouseKeyboard: boolean;
     allowBrowserAutomation: boolean;
     allowScreenCapture: boolean;
+    allowFileAccess: boolean;
   };
   pairedAt: string;
   lastSeenAt: string;
@@ -128,14 +149,6 @@ export interface CompanionResponseEnvelope {
   durationMs: number;
 }
 
-export interface PublicActivePairing {
-  sessionId: string;
-  pairingCode: string;
-  qrPayload: string;
-  expiresAt: string;
-  status: 'pending' | 'approved';
-}
-
 export interface CompanionStateSnapshot {
   status: CompanionConnectionStatus;
   connected: boolean;
@@ -143,21 +156,8 @@ export interface CompanionStateSnapshot {
   ownerEmail: string | null;
   device: PublicDeviceInfo | null;
   activeCommandId: string | null;
-  activePairing: PublicActivePairing | null;
   lastError: string | null;
   lastUpdatedAt: string;
-}
-
-interface WebPairingSessionRecord {
-  sessionId: string;
-  pairingCode: string;
-  ownerUid: string;
-  ownerEmail: string;
-  relayUrl: string;
-  qrPayload: string;
-  createdAtMs: number;
-  expiresAtMs: number;
-  status: 'pending' | 'approved' | 'expired' | 'cancelled';
 }
 
 interface PairingRequestRecord {
@@ -201,15 +201,30 @@ interface PendingCommandHandle {
 const pairedDevices = new Map<string, PairedDeviceRecord>();
 const pairingRequestsById = new Map<string, PairingRequestRecord>();
 const pairingCodeToRequestId = new Map<string, string>();
-const webPairingSessionsByOwner = new Map<string, WebPairingSessionRecord>();
-const webPairingSessionById = new Map<string, WebPairingSessionRecord>();
 const activeSocketsByOwner = new Map<string, ActiveCompanionSocket>();
 const uiSubscribersByOwner = new Map<string, Set<WebSocket>>();
 const pendingCommands = new Map<string, PendingCommandHandle>();
 const lastErrorByOwner = new Map<string, string | null>();
 const lastStatusByOwner = new Map<string, CompanionConnectionStatus>();
 
-const WEB_PAIRING_TTL_MS = 5 * 60 * 1000; // 5 minutes
+function normalizeDevicePermissions(
+  raw?: Partial<PairedDeviceRecord['permissions']>
+): PairedDeviceRecord['permissions'] {
+  const legacyMk = typeof raw?.allowMouseKeyboard === 'boolean' ? raw.allowMouseKeyboard : true;
+  const allowMouse = typeof raw?.allowMouse === 'boolean' ? raw.allowMouse : legacyMk;
+  const allowKeyboard = typeof raw?.allowKeyboard === 'boolean' ? raw.allowKeyboard : legacyMk;
+  return {
+    allowMouse,
+    allowKeyboard,
+    allowMouseKeyboard: allowMouse || allowKeyboard,
+    allowBrowserAutomation:
+      typeof raw?.allowBrowserAutomation === 'boolean' ? raw.allowBrowserAutomation : true,
+    allowScreenCapture:
+      typeof raw?.allowScreenCapture === 'boolean' ? raw.allowScreenCapture : false,
+    allowFileAccess:
+      typeof raw?.allowFileAccess === 'boolean' ? raw.allowFileAccess : true,
+  };
+}
 
 // Load persisted hashed device metadata (no plaintext tokens ever stored)
 function loadDeviceStore(): void {
@@ -219,7 +234,10 @@ function loadDeviceStore(): void {
     if (Array.isArray(raw)) {
       for (const item of raw) {
         if (item?.deviceId && item?.ownerUid && item?.refreshTokenHash) {
-          pairedDevices.set(item.deviceId, item);
+          pairedDevices.set(item.deviceId, {
+            ...item,
+            permissions: normalizeDevicePermissions(item.permissions),
+          });
         }
       }
     }
@@ -248,16 +266,6 @@ function safeEqualHex(a: string, b: string): boolean {
   const bufB = Buffer.from(b, 'utf-8');
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
-}
-
-function generatePairingCode(): string {
-  const digits = crypto.randomInt(1000, 9999);
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let suffix = '';
-  for (let i = 0; i < 2; i++) {
-    suffix += chars[crypto.randomInt(0, chars.length)];
-  }
-  return `NOVA-${digits}-${suffix}`;
 }
 
 export function issueAccessToken(deviceId: string, ownerUid: string): { token: string; expiresAt: string } {
@@ -353,23 +361,6 @@ function getActiveCommandForOwner(ownerUid: string): string | null {
   return null;
 }
 
-function purgeExpiredWebPairings(): void {
-  const now = Date.now();
-  for (const [ownerUid, rec] of Array.from(webPairingSessionsByOwner.entries())) {
-    if (now > rec.expiresAtMs || rec.status === 'expired' || rec.status === 'cancelled') {
-      webPairingSessionsByOwner.delete(ownerUid);
-      webPairingSessionById.delete(rec.sessionId);
-      if (rec.status === 'pending' && now > rec.expiresAtMs) {
-        if (!isCompanionConnected(ownerUid)) {
-          lastStatusByOwner.set(ownerUid, 'Disconnected');
-          lastErrorByOwner.set(ownerUid, 'Pairing session expired. Click Connect Windows to try again.');
-        }
-        broadcastStatusToUi(ownerUid);
-      }
-    }
-  }
-}
-
 export function getCompanionStatusSnapshot(ownerUid: string): CompanionStateSnapshot {
   const sock = activeSocketsByOwner.get(ownerUid);
   const online = Boolean(sock && sock.ws.readyState === 1);
@@ -378,25 +369,11 @@ export function getCompanionStatusSnapshot(ownerUid: string): CompanionStateSnap
   const lastErr = lastErrorByOwner.get(ownerUid) || null;
   const recordedStatus = lastStatusByOwner.get(ownerUid);
 
-  const webRec = webPairingSessionsByOwner.get(ownerUid);
-  const activePairing: PublicActivePairing | null =
-    webRec && Date.now() <= webRec.expiresAtMs && (webRec.status === 'pending' || webRec.status === 'approved') && !online
-      ? {
-          sessionId: webRec.sessionId,
-          pairingCode: webRec.pairingCode,
-          qrPayload: webRec.qrPayload,
-          expiresAt: new Date(webRec.expiresAtMs).toISOString(),
-          status: webRec.status,
-        }
-      : null;
-
   let status: CompanionConnectionStatus;
   if (online && activeCommandId) {
     status = 'Execution busy';
   } else if (online) {
     status = recordedStatus === 'Execution failed' && lastErr ? 'Execution failed' : 'Connected';
-  } else if (activePairing) {
-    status = 'Connecting';
   } else if (recordedStatus === 'Connecting' || recordedStatus === 'Authentication required') {
     status = recordedStatus;
   } else {
@@ -407,10 +384,9 @@ export function getCompanionStatusSnapshot(ownerUid: string): CompanionStateSnap
     status,
     connected: online,
     busy: Boolean(activeCommandId),
-    ownerEmail: dev?.ownerEmail || webRec?.ownerEmail || null,
+    ownerEmail: dev?.ownerEmail || null,
     device: dev ? toPublicDevice(dev, online) : null,
     activeCommandId,
-    activePairing,
     lastError: lastErr,
     lastUpdatedAt: new Date().toISOString(),
   };
@@ -473,177 +449,7 @@ export function registerUiSubscriber(ownerUid: string, ws: WebSocket): () => voi
   };
 }
 
-// --- Web-Initiated Automatic Pairing Lifecycle ---
-
-export function startWebPairingSession(
-  ownerUid: string,
-  ownerEmail: string,
-  relayUrl: string
-): PublicActivePairing & { relayUrl: string } {
-  purgeExpiredWebPairings();
-  const existing = webPairingSessionsByOwner.get(ownerUid);
-  if (existing) {
-    webPairingSessionById.delete(existing.sessionId);
-    webPairingSessionsByOwner.delete(ownerUid);
-  }
-
-  let code = generatePairingCode();
-  const activeCodes = new Set(Array.from(webPairingSessionById.values()).map((r) => r.pairingCode));
-  while (activeCodes.has(code)) {
-    code = generatePairingCode();
-  }
-
-  const sessionId = `ps_${crypto.randomBytes(12).toString('hex')}`;
-  const now = Date.now();
-  const expiresAtMs = now + WEB_PAIRING_TTL_MS;
-  const expiresAt = new Date(expiresAtMs).toISOString();
-  const cleanRelay = relayUrl.replace(/\/$/, '');
-
-  const qrPayload = JSON.stringify({
-    v: 1,
-    type: 'nova_pair',
-    relayUrl: cleanRelay,
-    sessionId,
-    pairingCode: code,
-    ownerEmail,
-    expiresAt,
-  });
-
-  const rec: WebPairingSessionRecord = {
-    sessionId,
-    pairingCode: code,
-    ownerUid,
-    ownerEmail,
-    relayUrl: cleanRelay,
-    qrPayload,
-    createdAtMs: now,
-    expiresAtMs,
-    status: 'pending',
-  };
-
-  webPairingSessionsByOwner.set(ownerUid, rec);
-  webPairingSessionById.set(sessionId, rec);
-  lastStatusByOwner.set(ownerUid, 'Connecting');
-  lastErrorByOwner.set(ownerUid, null);
-  broadcastStatusToUi(ownerUid);
-  logAgentEvent({ requestId: sessionId, event: 'companion_web_pair_started', status: 200 });
-
-  return { sessionId, pairingCode: code, qrPayload, expiresAt, status: 'pending', relayUrl: cleanRelay };
-}
-
-export function cancelWebPairingSession(ownerUid: string): void {
-  const existing = webPairingSessionsByOwner.get(ownerUid);
-  if (existing) {
-    existing.status = 'cancelled';
-    webPairingSessionById.delete(existing.sessionId);
-    webPairingSessionsByOwner.delete(ownerUid);
-  }
-  if (!isCompanionConnected(ownerUid)) {
-    lastStatusByOwner.set(ownerUid, 'Disconnected');
-  }
-  lastErrorByOwner.set(ownerUid, null);
-  broadcastStatusToUi(ownerUid);
-}
-
-export function getPendingWebPairingSession(): {
-  sessionId: string;
-  pairingCode: string;
-  ownerEmail: string;
-  relayUrl: string;
-  qrPayload: string;
-  expiresAt: string;
-} | null {
-  purgeExpiredWebPairings();
-  let newest: WebPairingSessionRecord | null = null;
-  for (const rec of webPairingSessionById.values()) {
-    if (rec.status !== 'pending' || Date.now() > rec.expiresAtMs) continue;
-    if (!newest || rec.createdAtMs > newest.createdAtMs) newest = rec;
-  }
-  if (!newest) return null;
-  return {
-    sessionId: newest.sessionId,
-    pairingCode: newest.pairingCode,
-    ownerEmail: newest.ownerEmail,
-    relayUrl: newest.relayUrl,
-    qrPayload: newest.qrPayload,
-    expiresAt: new Date(newest.expiresAtMs).toISOString(),
-  };
-}
-
-export const confirmWebPairingSchema = z.object({
-  sessionId: z.string().trim().min(4).max(120),
-  pairingCode: z.string().trim().min(4).max(40),
-  deviceName: z.string().trim().min(1).max(80).default('Windows PC'),
-  osVersion: z.string().trim().max(80).default('Windows'),
-  appVersion: z.string().trim().max(32).default('1.0.0'),
-  capabilities: z.array(z.string().max(48)).max(20).default([]),
-});
-
-export function confirmWebPairingSession(
-  input: z.infer<typeof confirmWebPairingSchema>
-):
-  | {
-      ok: true;
-      deviceId: string;
-      ownerEmail: string;
-      accessToken: string;
-      accessTokenExpiresAt: string;
-      refreshToken: string;
-    }
-  | { ok: false; status: number; error: string } {
-  purgeExpiredWebPairings();
-  const rec = webPairingSessionById.get(input.sessionId);
-  if (!rec || Date.now() > rec.expiresAtMs) {
-    return { ok: false, status: 410, error: 'Pairing session expired or not found. Click Connect Windows again.' };
-  }
-  if (rec.status !== 'pending') {
-    return { ok: false, status: 409, error: 'Pairing session has already been used or cancelled.' };
-  }
-  const normalizedProvided = input.pairingCode.trim().toUpperCase().replace(/\s+/g, '');
-  if (!safeEqualHex(sha256Hex(normalizedProvided), sha256Hex(rec.pairingCode))) {
-    return { ok: false, status: 403, error: 'Pairing code mismatch. Please verify the code displayed in NOVA AI.' };
-  }
-
-  rec.status = 'approved';
-  const deviceId = `win_${crypto.randomBytes(8).toString('hex')}`;
-  const refreshToken = crypto.randomBytes(32).toString('base64url');
-  const nowIso = new Date().toISOString();
-
-  const device: PairedDeviceRecord = {
-    deviceId,
-    ownerUid: rec.ownerUid,
-    ownerEmail: rec.ownerEmail,
-    deviceName: input.deviceName.slice(0, 80),
-    osVersion: input.osVersion,
-    appVersion: input.appVersion,
-    refreshTokenHash: sha256Hex(refreshToken),
-    capabilities: input.capabilities,
-    permissions: {
-      allowMouseKeyboard: true,
-      allowBrowserAutomation: true,
-      allowScreenCapture: false,
-    },
-    pairedAt: nowIso,
-    lastSeenAt: nowIso,
-  };
-  pairedDevices.set(deviceId, device);
-  saveDeviceStore();
-
-  const access = issueAccessToken(deviceId, rec.ownerUid);
-  lastStatusByOwner.set(rec.ownerUid, 'Connecting');
-  lastErrorByOwner.set(rec.ownerUid, null);
-  broadcastStatusToUi(rec.ownerUid);
-  logAgentEvent({ requestId: rec.sessionId, event: 'companion_web_pair_confirmed', status: 200 });
-
-  return {
-    ok: true,
-    deviceId,
-    ownerEmail: rec.ownerEmail,
-    accessToken: access.token,
-    accessTokenExpiresAt: access.expiresAt,
-    refreshToken,
-  };
-}
+// --- Companion-Authoritative Pairing Lifecycle ---
 
 export function requestCompanionReconnect(ownerUid: string): { online: boolean; pingSent: boolean } {
   const sock = activeSocketsByOwner.get(ownerUid);
@@ -669,20 +475,26 @@ export function requestCompanionReconnect(ownerUid: string): { online: boolean; 
   return { online: false, pingSent: false };
 }
 
-// --- Legacy Pairing Lifecycle (kept for compatibility) ---
-
+// Windows Companion registers its own locally generated 6-digit pairing code (authoritative source).
 export const pairRequestSchema = z.object({
+  pairingCode: z
+    .string()
+    .trim()
+    .transform((v) => v.replace(/[\s-]+/g, ''))
+    .refine((v) => /^\d{6}$/.test(v), {
+      message: 'Pairing code must be a 6-digit number generated by the Windows Companion.',
+    }),
   deviceName: z.string().trim().min(1).max(80).default('Windows PC'),
   osVersion: z.string().trim().max(80).default('Windows'),
   appVersion: z.string().trim().max(32).default('1.0.0'),
-  capabilities: z.array(z.string().max(48)).max(20).default([]),
+  capabilities: z.array(z.string().max(64)).max(40).default([]),
 });
 
 export function createPairingRequest(input: z.infer<typeof pairRequestSchema>) {
   purgeExpiredPairingRequests();
-  let code = generatePairingCode();
-  while (pairingCodeToRequestId.has(code)) {
-    code = generatePairingCode();
+  const code = input.pairingCode.trim().replace(/[\s-]+/g, '');
+  if (pairingCodeToRequestId.has(code)) {
+    throw new Error('Pairing code is already active. Generate a fresh code on your Windows Companion.');
   }
   const requestId = `pr_${crypto.randomBytes(12).toString('hex')}`;
   const pollToken = crypto.randomBytes(24).toString('base64url');
@@ -721,10 +533,13 @@ export function approvePairingCode(
   customDeviceName?: string
 ): { ok: true; device: PublicDeviceInfo } | { ok: false; error: string } {
   purgeExpiredPairingRequests();
-  const normalized = rawCode.trim().toUpperCase().replace(/\s+/g, '');
+  const normalized = rawCode.trim().replace(/[\s-]+/g, '');
+  if (!/^\d{6}$/.test(normalized)) {
+    return { ok: false, error: 'Please enter the exact 6-digit pairing code from your Windows Companion.' };
+  }
   const reqId = pairingCodeToRequestId.get(normalized);
   if (!reqId) {
-    return { ok: false, error: 'Pairing code not found or expired. Generate a new code on your Windows Companion.' };
+    return { ok: false, error: 'Pairing code not found or expired. Check your Windows Companion and enter its current 6-digit code.' };
   }
   const rec = pairingRequestsById.get(reqId);
   if (!rec || rec.approved || Date.now() > rec.expiresAtMs) {
@@ -746,9 +561,12 @@ export function approvePairingCode(
     refreshTokenHash: sha256Hex(refreshToken),
     capabilities: rec.capabilities,
     permissions: {
+      allowMouse: true,
+      allowKeyboard: true,
       allowMouseKeyboard: true,
       allowBrowserAutomation: true,
       allowScreenCapture: false,
+      allowFileAccess: true,
     },
     pairedAt: nowIso,
     lastSeenAt: nowIso,
@@ -857,19 +675,35 @@ export function updateDevicePermissions(
 ): PublicDeviceInfo | null {
   const dev = getLatestDeviceForOwner(ownerUid);
   if (!dev) return null;
-  dev.permissions = {
-    allowMouseKeyboard:
-      typeof permissions.allowMouseKeyboard === 'boolean'
+  const prev = normalizeDevicePermissions(dev.permissions);
+  const nextMouse =
+    typeof permissions.allowMouse === 'boolean'
+      ? permissions.allowMouse
+      : typeof permissions.allowMouseKeyboard === 'boolean'
         ? permissions.allowMouseKeyboard
-        : dev.permissions.allowMouseKeyboard,
+        : prev.allowMouse;
+  const nextKeyboard =
+    typeof permissions.allowKeyboard === 'boolean'
+      ? permissions.allowKeyboard
+      : typeof permissions.allowMouseKeyboard === 'boolean'
+        ? permissions.allowMouseKeyboard
+        : prev.allowKeyboard;
+  dev.permissions = {
+    allowMouse: nextMouse,
+    allowKeyboard: nextKeyboard,
+    allowMouseKeyboard: nextMouse || nextKeyboard,
     allowBrowserAutomation:
       typeof permissions.allowBrowserAutomation === 'boolean'
         ? permissions.allowBrowserAutomation
-        : dev.permissions.allowBrowserAutomation,
+        : prev.allowBrowserAutomation,
     allowScreenCapture:
       typeof permissions.allowScreenCapture === 'boolean'
         ? permissions.allowScreenCapture
-        : dev.permissions.allowScreenCapture,
+        : prev.allowScreenCapture,
+    allowFileAccess:
+      typeof permissions.allowFileAccess === 'boolean'
+        ? permissions.allowFileAccess
+        : prev.allowFileAccess,
   };
   saveDeviceStore();
 
@@ -915,11 +749,6 @@ export function attachCompanionSocket(
     lastPongAt: Date.now(),
     connectedAt: nowIso,
   });
-  const existingPair = webPairingSessionsByOwner.get(ownerUid);
-  if (existingPair) {
-    webPairingSessionById.delete(existingPair.sessionId);
-    webPairingSessionsByOwner.delete(ownerUid);
-  }
   lastStatusByOwner.set(ownerUid, 'Connected');
   lastErrorByOwner.set(ownerUid, null);
 
@@ -947,9 +776,30 @@ export function handleCompanionMessage(ownerUid: string, deviceId: string, rawMs
   if (msgType === 'pong' || msgType === 'heartbeat') {
     if (rawMsg.permissions && typeof rawMsg.permissions === 'object' && dev) {
       const p = rawMsg.permissions as Partial<PairedDeviceRecord['permissions']>;
-      if (typeof p.allowMouseKeyboard === 'boolean') dev.permissions.allowMouseKeyboard = p.allowMouseKeyboard;
-      if (typeof p.allowBrowserAutomation === 'boolean') dev.permissions.allowBrowserAutomation = p.allowBrowserAutomation;
-      if (typeof p.allowScreenCapture === 'boolean') dev.permissions.allowScreenCapture = p.allowScreenCapture;
+      const prev = normalizeDevicePermissions(dev.permissions);
+      const nextMouse =
+        typeof p.allowMouse === 'boolean'
+          ? p.allowMouse
+          : typeof p.allowMouseKeyboard === 'boolean'
+            ? p.allowMouseKeyboard
+            : prev.allowMouse;
+      const nextKeyboard =
+        typeof p.allowKeyboard === 'boolean'
+          ? p.allowKeyboard
+          : typeof p.allowMouseKeyboard === 'boolean'
+            ? p.allowMouseKeyboard
+            : prev.allowKeyboard;
+      dev.permissions = {
+        allowMouse: nextMouse,
+        allowKeyboard: nextKeyboard,
+        allowMouseKeyboard: nextMouse || nextKeyboard,
+        allowBrowserAutomation:
+          typeof p.allowBrowserAutomation === 'boolean' ? p.allowBrowserAutomation : prev.allowBrowserAutomation,
+        allowScreenCapture:
+          typeof p.allowScreenCapture === 'boolean' ? p.allowScreenCapture : prev.allowScreenCapture,
+        allowFileAccess:
+          typeof p.allowFileAccess === 'boolean' ? p.allowFileAccess : prev.allowFileAccess,
+      };
     }
     return;
   }
@@ -1072,6 +922,14 @@ export function isCompanionConnected(ownerUid: string): boolean {
 export function isSensitiveCompanionAction(action: string, params: Record<string, unknown>): boolean {
   if (SENSITIVE_ACTIONS.has(action)) return true;
   if (action === 'compose_email' && params.autoSend) return true;
+  if (action === 'manage_files') {
+    const op = String(params.fileOperation || params.operation || '').toLowerCase();
+    if (op === 'delete') return true;
+  }
+  if (action === 'system_action') {
+    const sysOp = String(params.systemAction || params.operation || '').toLowerCase();
+    if (sysOp === 'lock_screen') return true;
+  }
   return false;
 }
 
@@ -1100,18 +958,16 @@ export async function dispatchCommandToCompanion(
 
   const dev = pairedDevices.get(sock.deviceId);
   if (!options?.bypassPermissionCheck && dev) {
-    if (
-      (action === 'mouse_action' || action === 'keyboard_action' || action === 'type_text' || action === 'open_and_type') &&
-      !dev.permissions.allowMouseKeyboard
-    ) {
+    const perms = normalizeDevicePermissions(dev.permissions);
+    if ((action === 'mouse_action' || action === 'ui_click_element') && !perms.allowMouse) {
       return {
         commandId: `cmd_${crypto.randomBytes(6).toString('hex')}`,
         deviceId: sock.deviceId,
         ok: false,
         status: 'Waiting for permission',
-        summary: 'Mouse and keyboard control is paused in your Windows Companion permissions.',
+        summary: 'Mouse control is paused in your Windows Companion permissions.',
         result: null,
-        error: 'PERMISSION_DENIED_INPUT',
+        error: 'PERMISSION_DENIED_MOUSE',
         verificationStatus: 'blocked_permission',
         verified: false,
         executedAt: new Date().toISOString(),
@@ -1119,8 +975,32 @@ export async function dispatchCommandToCompanion(
       };
     }
     if (
-      (action === 'browser_navigate' || action === 'browser_maps' || action === 'browser_youtube_play') &&
-      !dev.permissions.allowBrowserAutomation
+      (action === 'keyboard_action' || action === 'type_text' || action === 'open_and_type' || action === 'write_in_app') &&
+      !perms.allowKeyboard
+    ) {
+      return {
+        commandId: `cmd_${crypto.randomBytes(6).toString('hex')}`,
+        deviceId: sock.deviceId,
+        ok: false,
+        status: 'Waiting for permission',
+        summary: 'Keyboard control is paused in your Windows Companion permissions.',
+        result: null,
+        error: 'PERMISSION_DENIED_KEYBOARD',
+        verificationStatus: 'blocked_permission',
+        verified: false,
+        executedAt: new Date().toISOString(),
+        durationMs: 0,
+      };
+    }
+    if (
+      (action === 'browser_navigate' ||
+        action === 'browser_click' ||
+        action === 'browser_fill' ||
+        action === 'browser_read_page' ||
+        action === 'browser_maps' ||
+        action === 'browser_maps_directions' ||
+        action === 'browser_youtube_play') &&
+      !perms.allowBrowserAutomation
     ) {
       return {
         commandId: `cmd_${crypto.randomBytes(6).toString('hex')}`,
@@ -1136,7 +1016,22 @@ export async function dispatchCommandToCompanion(
         durationMs: 0,
       };
     }
-    if (action === 'get_screen_state' && params.includeScreenshot && !dev.permissions.allowScreenCapture) {
+    if (action === 'manage_files' && !perms.allowFileAccess) {
+      return {
+        commandId: `cmd_${crypto.randomBytes(6).toString('hex')}`,
+        deviceId: sock.deviceId,
+        ok: false,
+        status: 'Waiting for permission',
+        summary: 'File access is paused in your Windows Companion permissions.',
+        result: null,
+        error: 'PERMISSION_DENIED_FILES',
+        verificationStatus: 'blocked_permission',
+        verified: false,
+        executedAt: new Date().toISOString(),
+        durationMs: 0,
+      };
+    }
+    if (action === 'get_screen_state' && params.includeScreenshot && !perms.allowScreenCapture) {
       params = { ...params, includeScreenshot: false };
     }
   }
@@ -1222,7 +1117,7 @@ let heartbeatTimer: NodeJS.Timeout | null = null;
 export function startCompanionHeartbeatMonitor(): void {
   if (heartbeatTimer) return;
   heartbeatTimer = setInterval(() => {
-    purgeExpiredWebPairings();
+    purgeExpiredPairingRequests();
     const now = Date.now();
     for (const [ownerUid, sock] of Array.from(activeSocketsByOwner.entries())) {
       if (sock.ws.readyState !== 1 || now - sock.lastPongAt > HEARTBEAT_TIMEOUT_MS) {

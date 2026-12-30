@@ -6,6 +6,7 @@ import { NOVA_OWNER_EMAIL } from './lib/constants';
 import { clearFirestoreCache, ensureOwnerProfile } from './lib/firestoreService';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LiveAgent } from './components/LiveAgent';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { OwnerGate } from './components/OwnerGate';
 
 function NovaLiveShell() {
@@ -94,6 +95,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <NovaLiveShell />
+      <OfflineIndicator />
     </ErrorBoundary>
   );
 }

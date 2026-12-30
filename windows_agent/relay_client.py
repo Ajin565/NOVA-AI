@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import platform
+import secrets
 import ssl
 import threading
 import time
@@ -137,7 +138,14 @@ def http_to_ws_url(base_url: str, path: str = "/api/companion/ws") -> str:
 
 
 StatusListener = Callable[[str, str | None], None]
-PendingPairingListener = Callable[[dict[str, Any]], None]
+_SAFE_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def generate_local_pairing_code() -> str:
+    """Generate a cryptographically secure pairing code locally on the Windows PC."""
+    digits = "".join(str(secrets.randbelow(10)) for _ in range(4))
+    suffix = "".join(secrets.choice(_SAFE_CODE_CHARS) for _ in range(2))
+    return f"NOVA-{digits}-{suffix}"
 
 
 class NovaRelayClient:
@@ -148,12 +156,10 @@ class NovaRelayClient:
         config: AgentConfig | None = None,
         engine: NovaWindowsAgentEngine | None = None,
         on_status: StatusListener | None = None,
-        on_pending_pairing: PendingPairingListener | None = None,
     ) -> None:
         self.config = config or AgentConfig()
         self.engine = engine or NovaWindowsAgentEngine(self.config)
         self.on_status = on_status
-        self.on_pending_pairing = on_pending_pairing
 
         self.status = "Disconnected"
         self.last_error: str | None = None
@@ -161,8 +167,7 @@ class NovaRelayClient:
         self.pairing_expires_at: str | None = None
         self.device_id: str | None = None
         self.owner_email: str | None = None
-        self._notified_session_ids: set[str] = set()
-        self._dismissed_session_ids: set[str] = set()
+        self._pairing_poll_active = False
 
         self._stop_requested = threading.Event()
         self._thread: threading.Thread | None = None
@@ -213,9 +218,6 @@ class NovaRelayClient:
         time.sleep(0.25)
         self.start()
 
-    def dismiss_pending_pairing(self, session_id: str) -> None:
-        self._dismissed_session_ids.add(session_id)
-
     def _capabilities(self) -> list[str]:
         return [
             "discover_apps",
@@ -235,103 +237,45 @@ class NovaRelayClient:
             "compose_email",
         ]
 
-    def fetch_pending_pairing(self) -> dict[str, Any] | None:
-        """Automatically detect pending web-initiated pairing request from NOVA AI backend."""
-        url = f"{self.config.relay_url}/api/companion/pair/pending"
-        code, data = http_json_get(url, timeout=8.0)
-        if code != 200 or not data.get("ok"):
-            return None
-        pending = data.get("pending")
-        if isinstance(pending, dict) and pending.get("sessionId") and pending.get("pairingCode"):
-            return pending
-        return None
-
-    def approve_pending_pairing(self, pending: dict[str, Any]) -> tuple[bool, str]:
-        """Approve a web-initiated pairing request and save credentials for immediate WSS connect."""
-        session_id = str(pending.get("sessionId") or "").strip()
-        pairing_code = str(pending.get("pairingCode") or "").strip()
-        relay_url = str(pending.get("relayUrl") or self.config.relay_url).strip().rstrip("/")
-        if not session_id or not pairing_code:
-            return False, "Missing sessionId or pairingCode."
-
-        if relay_url.startswith(("https://", "http://")):
-            self.config.relay_url = relay_url
-
-        url = f"{self.config.relay_url}/api/companion/pair/confirm"
-        code, data = http_json_post(
-            url,
-            {
-                "sessionId": session_id,
-                "pairingCode": pairing_code,
-                "deviceName": self.config.device_name,
-                "osVersion": f"{platform.system()} {platform.release()}",
-                "appVersion": self.config.app_version,
-                "capabilities": self._capabilities(),
-            },
-        )
-        if code != 200 or not data.get("ok") or not data.get("refreshToken"):
-            err = str(data.get("error") or f"Pairing approval failed (HTTP {code}).")
-            self._set_status("Authentication required", err)
-            return False, err
-
-        self._auth = {
-            "deviceId": str(data["deviceId"]),
-            "ownerEmail": str(data.get("ownerEmail") or ""),
-            "refreshToken": str(data["refreshToken"]),
-            "accessToken": str(data.get("accessToken") or ""),
-            "accessTokenExpiresAt": str(data.get("accessTokenExpiresAt") or ""),
-            "relayUrl": self.config.relay_url,
-        }
-        self.device_id = self._auth["deviceId"]
-        self.owner_email = self._auth["ownerEmail"]
-        self.pairing_code = None
-        save_device_auth(self._auth)
-        self._set_status("Connecting", None)
-        log_event("web_pairing_approved", status="Connecting", detail=self.device_id)
-        self.start()
-        return True, self.device_id
-
-    def pair_from_qr_payload(self, raw_payload: str) -> tuple[bool, str]:
-        """Parse and approve a pairing QR JSON payload directly."""
-        try:
-            data = json.loads(raw_payload)
-        except json.JSONDecodeError as exc:
-            return False, f"Invalid QR payload JSON: {exc}"
-        if not isinstance(data, dict) or data.get("type") != "nova_pair":
-            return False, "QR payload is not a NOVA AI pairing request."
-        return self.approve_pending_pairing(data)
-
     def request_new_pairing_code(self) -> tuple[bool, str]:
-        """Legacy fallback: request a pairing code from the NOVA AI relay."""
+        """Generate a secure pairing code locally on this Windows PC and register it with NOVA AI."""
         url = f"{self.config.relay_url}/api/companion/pair/request"
-        code, data = http_json_post(
-            url,
-            {
-                "deviceName": self.config.device_name,
-                "osVersion": f"{platform.system()} {platform.release()}",
-                "appVersion": self.config.app_version,
-                "capabilities": self._capabilities(),
-            },
-        )
-        if code != 200 or not data.get("ok"):
-            err = str(data.get("error") or f"Could not reach relay (HTTP {code}).")
-            self._set_status("Execution failed", err)
-            return False, err
+        last_err = "Could not register pairing code with NOVA AI relay."
+        for _ in range(3):
+            local_code = generate_local_pairing_code()
+            code, data = http_json_post(
+                url,
+                {
+                    "pairingCode": local_code,
+                    "deviceName": self.config.device_name,
+                    "osVersion": f"{platform.system()} {platform.release()}",
+                    "appVersion": self.config.app_version,
+                    "capabilities": self._capabilities(),
+                },
+            )
+            if code == 200 and data.get("ok") and data.get("requestId") and data.get("pollToken"):
+                self.pairing_code = local_code
+                self.pairing_expires_at = str(data.get("expiresAt") or "")
+                self._set_status("Authentication required", f"Pairing code {self.pairing_code} ready.")
+                log_event("pairing_code_issued", status="waiting_approval")
 
-        self.pairing_code = str(data["pairingCode"])
-        self.pairing_expires_at = str(data.get("expiresAt") or "")
-        self._set_status("Authentication required", f"Pairing code {self.pairing_code} ready.")
-        log_event("pairing_code_issued", status="waiting_approval")
+                req_id = str(data["requestId"])
+                poll_token = str(data["pollToken"])
+                self._pairing_poll_active = True
+                threading.Thread(
+                    target=self._poll_pair_approval,
+                    args=(req_id, poll_token),
+                    name="nova-pair-poll",
+                    daemon=True,
+                ).start()
+                return True, self.pairing_code
+            if code == 409:
+                continue
+            last_err = str(data.get("error") or f"Could not reach relay (HTTP {code}).")
+            break
 
-        req_id = str(data["requestId"])
-        poll_token = str(data["pollToken"])
-        threading.Thread(
-            target=self._poll_pair_approval,
-            args=(req_id, poll_token),
-            name="nova-pair-poll",
-            daemon=True,
-        ).start()
-        return True, self.pairing_code
+        self._set_status("Execution failed", last_err)
+        return False, last_err
 
     def _poll_pair_approval(self, request_id: str, poll_token: str) -> None:
         url = f"{self.config.relay_url}/api/companion/pair/claim"
@@ -351,14 +295,18 @@ class NovaRelayClient:
                 self.device_id = self._auth["deviceId"]
                 self.owner_email = self._auth["ownerEmail"]
                 self.pairing_code = None
+                self._pairing_poll_active = False
                 save_device_auth(self._auth)
                 log_event("device_paired", status="approved", detail=self.device_id)
                 self._set_status("Connecting", None)
                 return
             if state in {"expired", "unauthorized"} or code in {401, 410}:
+                self.pairing_code = None
+                self._pairing_poll_active = False
                 self._set_status("Authentication required", str(data.get("error") or "Pairing expired."))
                 return
             time.sleep(3.0)
+        self._pairing_poll_active = False
 
     def _refresh_access_token(self) -> str | None:
         if not self._auth or not self._auth.get("deviceId") or not self._auth.get("refreshToken"):
@@ -399,26 +347,8 @@ class NovaRelayClient:
         backoff = 1.0
         while not self._stop_requested.is_set():
             if not self._auth:
-                pending = await asyncio.to_thread(self.fetch_pending_pairing)
-                if pending:
-                    sid = str(pending["sessionId"])
-                    self.pairing_code = str(pending["pairingCode"])
-                    self._set_status("Connecting", f"Pairing request detected: {self.pairing_code}")
-                    if (
-                        self.on_pending_pairing
-                        and sid not in self._notified_session_ids
-                        and sid not in self._dismissed_session_ids
-                    ):
-                        self._notified_session_ids.add(sid)
-                        try:
-                            self.on_pending_pairing(pending)
-                        except Exception:
-                            pass
-                elif self.status != "Authentication required":
-                    self._set_status(
-                        "Authentication required",
-                        "Click Connect Windows in NOVA AI to start pairing.",
-                    )
+                if not self.pairing_code and not self._pairing_poll_active:
+                    await asyncio.to_thread(self.request_new_pairing_code)
                 await asyncio.sleep(2.5)
                 continue
 

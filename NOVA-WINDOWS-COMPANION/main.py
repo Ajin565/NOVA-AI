@@ -7,7 +7,6 @@ import ctypes
 import json
 import sys
 import time
-from pathlib import Path
 from typing import Any
 
 from config import APP_NAME, APP_VERSION, CompanionConfig, is_windows_os, log_event
@@ -33,35 +32,23 @@ def _acquire_single_instance_mutex() -> Any:
 def _run_headless(
     config: CompanionConfig,
     pairing: PairingClient,
-    system: SystemController,
     ws_client: CompanionWebSocketClient,
 ) -> int:
     def _on_status(status: str, err: str | None) -> None:
         suffix = f" ({err})" if err else ""
         print(f"[NOVA Companion] {status}{suffix}", flush=True)
 
-    def _on_pending(pending: dict[str, Any]) -> None:
-        print("\n=== NOVA AI Pairing Request Detected ===", flush=True)
-        print(f"Account:      {pending.get('ownerEmail') or 'Owner'}", flush=True)
-        print(f"Windows PC:   {config.device_name}", flush=True)
-        print(f"Pairing Code: {pending.get('pairingCode')}", flush=True)
-        print(f"Expires At:   {pending.get('expiresAt')}", flush=True)
-        try:
-            answer = input("Approve pairing for this Windows PC? [y/N]: ").strip().lower()
-        except EOFError:
-            answer = "n"
-        if answer in ("y", "yes"):
-            ok, msg = ws_client.approve_pairing_and_connect(pending)
-            if ok:
-                print(f"[NOVA Companion] Pairing approved ({msg}). Connecting WebSocket...", flush=True)
-            else:
-                print(f"[NOVA Companion] Pairing failed: {msg}", flush=True)
-        else:
-            pairing.dismiss_session(str(pending.get("sessionId") or ""))
-            print("[NOVA Companion] Pairing request denied.", flush=True)
+    def _on_code(code: str | None, expires_at: str | None) -> None:
+        if code:
+            print("\n========================================", flush=True)
+            print(f"  Pairing Code: {code}", flush=True)
+            if expires_at:
+                print(f"  Expires At:   {expires_at}", flush=True)
+            print("  Enter this code in NOVA AI -> Connect PC", flush=True)
+            print("========================================\n", flush=True)
 
     ws_client.on_status = _on_status
-    ws_client.on_pending_pairing = _on_pending
+    ws_client.on_pairing_code = _on_code
     print(f"{APP_NAME} v{APP_VERSION} (headless mode) -> {config.relay_url}", flush=True)
     ws_client.start()
     try:
@@ -77,9 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=f"{APP_NAME} — Real Windows 11 Desktop Agent")
     parser.add_argument("--relay-url", help="Override the NOVA AI backend URL")
     parser.add_argument("--headless", action="store_true", help="Run in terminal mode without system tray UI")
-    parser.add_argument("--pair-qr", help="Pair immediately using a QR JSON string or path to a JSON file")
-    parser.add_argument("--pair-qr-image", help="Pair using a QR code image screenshot (requires optional pyzbar/opencv)")
-    parser.add_argument("--check-once", action="store_true", help="Check backend for a pending pairing request and exit")
+    parser.add_argument("--show-code", action="store_true", help="Register and print a pairing code, then exit")
     parser.add_argument("--unpair", action="store_true", help="Remove saved device pairing credentials and exit")
     parser.add_argument("--version", action="store_true", help="Print version and exit")
     args = parser.parse_args(argv)
@@ -98,37 +83,26 @@ def main(argv: list[str] | None = None) -> int:
         print("Saved pairing credentials cleared.")
         return 0
 
-    if args.check_once:
-        pending = pairing.fetch_pending_pairing()
-        print(json.dumps({"ok": True, "relayUrl": config.relay_url, "paired": pairing.is_paired, "pending": pending}, indent=2))
-        return 0
-
-    if args.pair_qr:
-        raw = args.pair_qr
-        possible_path = Path(raw)
-        if possible_path.is_file():
-            raw = possible_path.read_text(encoding="utf-8")
-        ok, msg = pairing.pair_from_qr_payload(raw)
-        if not ok:
-            print(f"QR pairing failed: {msg}", file=sys.stderr)
-            return 1
-        print(f"Paired successfully as device {msg}.")
-        if args.headless:
-            return _run_headless(config, pairing, system, ws_client)
-
-    if args.pair_qr_image:
-        ok, msg = pairing.pair_from_qr_image(args.pair_qr_image)
-        if not ok:
-            print(f"QR image pairing failed: {msg}", file=sys.stderr)
-            return 1
-        print(f"Paired successfully as device {msg}.")
-        if args.headless:
-            return _run_headless(config, pairing, system, ws_client)
+    if args.show_code:
+        ok, info = pairing.ensure_pairing_code(force_new=True)
+        print(
+            json.dumps(
+                {
+                    "ok": ok,
+                    "relayUrl": config.relay_url,
+                    "deviceName": config.device_name,
+                    "pairingCode": info if ok else None,
+                    "expiresAt": pairing.pairing_expires_at if ok else None,
+                    "error": None if ok else info,
+                },
+                indent=2,
+            )
+        )
+        return 0 if ok else 1
 
     if args.headless:
-        return _run_headless(config, pairing, system, ws_client)
+        return _run_headless(config, pairing, ws_client)
 
-    # Single-instance check for system tray GUI
     mutex = _acquire_single_instance_mutex()
     if mutex is False:
         log_event("duplicate_instance_blocked", status="skipped")
@@ -141,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except Exception as exc:
         log_event("tray_start_fallback", status="headless", detail=str(exc), level="WARN")
-        return _run_headless(config, pairing, system, ws_client)
+        return _run_headless(config, pairing, ws_client)
 
 
 if __name__ == "__main__":
